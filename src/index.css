@@ -4,10 +4,31 @@
 /* Dark mode follows the .dark class on <html>, which the theme toggle sets. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+:root {
+  --panel: #f4f4f8;
+  --panel-soft: #f8f8fb;
+  --bubble-out: #e3e1ff;
+  --bubble-in: #ffffff;
+  --wallpaper: #ecebf4;
+  --wallpaper-dot: rgb(79 70 229 / 0.07);
+}
+
+.dark {
+  --panel: #1c1c22;
+  --panel-soft: #18181d;
+  --bubble-out: #3b3790;
+  --bubble-in: #27272a;
+  --wallpaper: #0f0f13;
+  --wallpaper-dot: rgb(255 255 255 / 0.035);
+}
+
 @theme {
   --font-sans: "Poppins", ui-sans-serif, system-ui, sans-serif;
   --color-accent: #4f46e5;
   --color-accent-hover: #4338ca;
+  --color-panel: var(--panel);
+  --color-panel-soft: var(--panel-soft);
+  --color-bubble-out: var(--bubble-out);
 }
 
 html,
@@ -19,6 +40,35 @@ body,
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+}
+
+/* Original chat wallpaper: a soft dot grid. */
+.chat-wallpaper {
+  background-color: var(--wallpaper);
+  background-image:
+    radial-gradient(var(--wallpaper-dot) 1.2px, transparent 1.2px),
+    radial-gradient(var(--wallpaper-dot) 1.2px, transparent 1.2px);
+  background-size: 22px 22px;
+  background-position: 0 0, 11px 11px;
+}
+
+/* Little tail on the first bubble of a group. */
+.bubble.has-tail::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  width: 8px;
+  height: 13px;
+}
+.bubble-out.has-tail::before {
+  right: -8px;
+  background: var(--bubble-out);
+  clip-path: polygon(0 0, 100% 0, 0 100%);
+}
+.bubble-in.has-tail::before {
+  left: -8px;
+  background: var(--bubble-in);
+  clip-path: polygon(0 0, 100% 0, 100% 100%);
 }
 
 /* Slim, unobtrusive scrollbars */

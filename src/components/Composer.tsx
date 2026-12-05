@@ -1,5 +1,7 @@
 import { ChangeEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
-import { ImagePlus, Mic, Send, Square } from 'lucide-react';
+import { Mic, Paperclip, Send, Smile, Square } from 'lucide-react';
+
+const EMOJIS = '😀 😂 😊 😍 🥰 😘 😎 🤔 😅 😭 😢 😡 😴 🤗 🙄 😇 👍 👎 👏 🙏 💪 👋 🤝 ✌️ ❤️ 💜 💙 🔥 ✨ 🎉 🎂 🎁 ✅ ❌ ⭐ 💯 📷 📞 ☕ 🌹'.split(' ');
 import { MAX_UPLOAD_BYTES, readFileAsDataUrl } from '../lib/utils';
 
 interface ComposerProps {
@@ -16,6 +18,7 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
   const [sending, setSending] = useState(false);
+  const [emojiOpen, setEmojiOpen] = useState(false);
   const textRef = useRef<HTMLTextAreaElement>(null);
   const fileRef = useRef<HTMLInputElement>(null);
   const recorderRef = useRef<MediaRecorder | null>(null);
@@ -73,6 +76,18 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
     textRef.current?.focus();
   };
 
+  const insertEmoji = (emoji: string) => {
+    const el = textRef.current;
+    const start = el?.selectionStart ?? text.length;
+    const end = el?.selectionEnd ?? text.length;
+    const next = text.slice(0, start) + emoji + text.slice(end);
+    setText(next);
+    requestAnimationFrame(() => {
+      el?.focus();
+      el?.setSelectionRange(start + emoji.length, start + emoji.length);
+    });
+  };
+
   const handleKeyDown = (e: KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey && !e.nativeEvent.isComposing) {
       e.preventDefault();
@@ -116,32 +131,36 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
   };
 
   const iconBtn =
-    'p-2 rounded-full text-zinc-500 hover:text-accent hover:bg-accent/10 transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer';
+    'p-2 rounded-full text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer';
+  const hasText = !!text.trim();
 
   return (
-    <div className="border-t border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-900/90 backdrop-blur px-3 sm:px-4 py-3">
-      {error && <p className="text-xs text-rose-500 mb-2 px-2">{error}</p>}
-      <div className="flex items-end gap-1.5">
+    <div className="relative shrink-0 bg-panel px-2 sm:px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+      {error && <p className="text-xs text-rose-500 mb-1.5 px-2">{error}</p>}
+      {emojiOpen && (
+        <>
+          <div className="fixed inset-0 z-10" onClick={() => setEmojiOpen(false)} />
+          <div className="absolute bottom-full left-2 sm:left-4 mb-2 z-20 w-[min(320px,calc(100vw-1rem))] bg-white dark:bg-zinc-800 rounded-2xl shadow-xl border border-zinc-200 dark:border-zinc-700 p-2 grid grid-cols-8 gap-0.5">
+            {EMOJIS.map((e) => (
+              <button key={e} type="button" onClick={() => insertEmoji(e)} className="text-2xl leading-none p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-700 cursor-pointer">
+                {e}
+              </button>
+            ))}
+          </div>
+        </>
+      )}
+      <div className="flex items-end gap-1 sm:gap-2">
         <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
-        <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title="Share a photo" aria-label="Share a photo">
-          <ImagePlus size={20} />
+        <button type="button" className={iconBtn} onClick={() => setEmojiOpen(!emojiOpen)} disabled={disabled || recording} title="Emoji" aria-label="Emoji">
+          <Smile size={24} />
         </button>
-        {'MediaRecorder' in window && (
-          <button
-            type="button"
-            className={recording ? 'p-2 rounded-full bg-rose-500 text-white animate-pulse cursor-pointer' : iconBtn}
-            onClick={toggleRecording}
-            disabled={disabled}
-            title={recording ? 'Stop and send voice note' : 'Record a voice note'}
-            aria-label={recording ? 'Stop and send voice note' : 'Record a voice note'}
-          >
-            {recording ? <Square size={20} /> : <Mic size={20} />}
-          </button>
-        )}
-        <div className="flex-1 min-w-0 rounded-3xl border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-800 focus-within:border-accent focus-within:ring-2 focus-within:ring-accent/20 transition">
+        <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title="Send a photo" aria-label="Send a photo">
+          <Paperclip size={22} />
+        </button>
+        <div className="flex-1 min-w-0 rounded-3xl bg-white dark:bg-zinc-800 my-0.5">
           {recording ? (
-            <div className="px-4 py-2.5 text-sm text-rose-500 font-medium flex items-center gap-2">
-              <span className="w-2 h-2 rounded-full bg-rose-500" /> Recording… tap the square to send
+            <div className="px-4 py-2.5 text-[15px] text-rose-500 font-medium flex items-center gap-2">
+              <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" /> Recording… tap ■ to send
             </div>
           ) : (
             <textarea
@@ -157,16 +176,29 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
             />
           )}
         </div>
-        <button
-          type="button"
-          onClick={sendText}
-          disabled={disabled || !text.trim() || sending || recording}
-          className="p-2.5 rounded-full bg-accent text-white hover:bg-accent-hover disabled:opacity-40 disabled:cursor-not-allowed transition active:scale-95 cursor-pointer"
-          title="Send"
-          aria-label="Send"
-        >
-          <Send size={18} />
-        </button>
+        {hasText || !('MediaRecorder' in window) ? (
+          <button
+            type="button"
+            onClick={sendText}
+            disabled={disabled || !hasText || sending}
+            className="w-11 h-11 shrink-0 rounded-full bg-accent text-white hover:bg-accent-hover disabled:opacity-50 flex items-center justify-center transition active:scale-95 cursor-pointer"
+            title="Send"
+            aria-label="Send"
+          >
+            <Send size={19} className="-ml-0.5" />
+          </button>
+        ) : (
+          <button
+            type="button"
+            onClick={toggleRecording}
+            disabled={disabled}
+            className={`w-11 h-11 shrink-0 rounded-full text-white flex items-center justify-center transition active:scale-95 cursor-pointer disabled:opacity-50 ${recording ? 'bg-rose-500' : 'bg-accent hover:bg-accent-hover'}`}
+            title={recording ? 'Stop and send voice note' : 'Record a voice note'}
+            aria-label={recording ? 'Stop and send voice note' : 'Record a voice note'}
+          >
+            {recording ? <Square size={18} fill="currentColor" /> : <Mic size={20} />}
+          </button>
+        )}
       </div>
     </div>
   );

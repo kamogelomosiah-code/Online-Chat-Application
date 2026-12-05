@@ -14,6 +14,7 @@ export interface Settings {
   ownerName: string;
   welcomeMessage: string;
   ownerOnline: boolean;
+  ownerLastSeenAt: number;
 }
 
 export interface ConversationSummary {
@@ -23,6 +24,8 @@ export interface ConversationSummary {
   createdAt: number;
   lastMessageAt: number;
   unreadForOwner: number;
+  visitorLastReadAt: number;
+  lastSeenAt: number;
   online: boolean;
   lastMessage: { from: Sender; text: string; timestamp: number } | null;
 }

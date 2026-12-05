@@ -57,6 +57,8 @@ function summarize(convo: Conversation, onlineVisitors: Set<string>) {
     createdAt: convo.createdAt,
     lastMessageAt: convo.lastMessageAt,
     unreadForOwner: convo.unreadForOwner,
+    visitorLastReadAt: convo.visitorLastReadAt || 0,
+    lastSeenAt: convo.visitorLastSeenAt || convo.lastMessageAt,
     online: onlineVisitors.has(convo.id),
     lastMessage: last
       ? {
@@ -96,14 +98,16 @@ async function startServer() {
   const onlineVisitors = () => new Set(visitorSockets.keys());
   const ownerOnline = () => (io.sockets.adapter.rooms.get("owner")?.size || 0) > 0;
 
-  const publicSettings = () => ({ ...store.settings, ownerOnline: ownerOnline() });
+  const publicSettings = () => ({ ...store.settings, ownerOnline: ownerOnline(), ownerLastSeenAt: store.ownerLastSeenAt });
 
   function pushConversationToOwner(convo: Conversation) {
     io.to("owner").emit("owner:conversation", summarize(convo, onlineVisitors()));
   }
 
   function broadcastOwnerStatus() {
-    io.emit("owner:status", { online: ownerOnline() });
+    const online = ownerOnline();
+    if (!online) store.touchOwnerLastSeen();
+    io.emit("owner:status", { online, lastSeenAt: store.ownerLastSeenAt });
   }
 
   function getIp(socket: Socket) {
@@ -217,6 +221,12 @@ async function startServer() {
       if (isNew || convo.messages.length > 0) pushConversationToOwner(convo);
     });
 
+    socket.on("visitor:read", () => {
+      if (role !== "visitor" || !visitorId) return;
+      const convo = store.markReadByVisitor(visitorId);
+      if (convo) pushConversationToOwner(convo);
+    });
+
     // ---------------- Shared ----------------
 
     socket.on("message:send", (data: { conversationId?: unknown; text?: unknown; image?: unknown; audio?: unknown }, ack?: Function) => {
@@ -252,8 +262,10 @@ async function startServer() {
     socket.on("disconnect", () => {
       if (role === "visitor" && visitorId) {
         const left = (visitorSockets.get(visitorId) || 1) - 1;
-        if (left <= 0) visitorSockets.delete(visitorId);
-        else visitorSockets.set(visitorId, left);
+        if (left <= 0) {
+          visitorSockets.delete(visitorId);
+          store.touchVisitorLastSeen(visitorId);
+        } else visitorSockets.set(visitorId, left);
         const convo = store.getConversation(visitorId);
         if (convo) pushConversationToOwner(convo);
       }

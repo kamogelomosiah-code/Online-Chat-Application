@@ -101,3 +101,13 @@ export function showDesktopNotification(title: string, body: string, onClick?: (
 export function previewText(m: { text: string; image?: string; audio?: string }) {
   return m.text || (m.image ? '📷 Photo' : m.audio ? '🎙️ Voice note' : '');
 }
+
+export function formatLastSeen(ts: number) {
+  if (!ts) return 'offline';
+  const d = new Date(ts);
+  const day = formatDay(ts);
+  const time = formatTime(ts);
+  if (day === 'Today') return `last seen today at ${time}`;
+  if (day === 'Yesterday') return `last seen yesterday at ${time}`;
+  return `last seen ${d.toLocaleDateString([], { day: 'numeric', month: 'short' })}`;
+}

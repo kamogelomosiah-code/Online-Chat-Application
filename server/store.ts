@@ -22,6 +22,8 @@ export interface Conversation {
   lastMessageAt: number;
   unreadForOwner: number;
   ownerLastReadAt: number;
+  visitorLastReadAt?: number;
+  visitorLastSeenAt?: number;
   messages: ChatMessage[];
 }
 
@@ -34,6 +36,7 @@ interface StoreShape {
   settings: Settings;
   conversations: Record<string, Conversation>;
   ownerTokenHashes: string[];
+  ownerLastSeenAt?: number;
 }
 
 const MAX_MESSAGES_PER_CONVERSATION = 500;
@@ -64,6 +67,7 @@ export class ChatStore {
           settings: { ...defaults, ...(raw.settings || {}) },
           conversations: raw.conversations || {},
           ownerTokenHashes: raw.ownerTokenHashes || [],
+          ownerLastSeenAt: raw.ownerLastSeenAt,
         };
       }
     } catch (err) {
@@ -94,6 +98,15 @@ export class ChatStore {
     this.data.settings = { ...this.data.settings, ...patch };
     this.save();
     return this.data.settings;
+  }
+
+  get ownerLastSeenAt() {
+    return this.data.ownerLastSeenAt || 0;
+  }
+
+  touchOwnerLastSeen() {
+    this.data.ownerLastSeenAt = Date.now();
+    this.save();
   }
 
   // ---- Owner sessions -------------------------------------------------
@@ -174,6 +187,21 @@ export class ChatStore {
     convo.ownerLastReadAt = Date.now();
     this.save();
     return convo;
+  }
+
+  markReadByVisitor(conversationId: string) {
+    const convo = this.data.conversations[conversationId];
+    if (!convo) return null;
+    convo.visitorLastReadAt = Date.now();
+    this.save();
+    return convo;
+  }
+
+  touchVisitorLastSeen(conversationId: string) {
+    const convo = this.data.conversations[conversationId];
+    if (!convo) return;
+    convo.visitorLastSeenAt = Date.now();
+    this.save();
   }
 
   deleteConversation(conversationId: string) {

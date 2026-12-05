@@ -6,12 +6,14 @@ import {
 } from 'lucide-react';
 import { createSocket, request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
-import { formatRelative, playChime, previewText, showDesktopNotification } from './lib/utils';
+import { formatLastSeen, formatRelative, playChime, previewText, showDesktopNotification } from './lib/utils';
 import { Ack, ConversationSummary, Message, Settings } from './types';
 import { Avatar } from './components/Avatar';
 import { MessageList } from './components/MessageList';
 import { Composer } from './components/Composer';
 import { ThemeToggle } from './components/ThemeToggle';
+import { ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
+import { AppFrame } from './components/AppFrame';
 
 interface AuthResponse extends Ack {
   token: string;
@@ -122,6 +124,17 @@ export default function OwnerApp() {
     if (socket && authed && selectedId) openConversation(socket, selectedId).catch(() => {});
   }, [socket, authed, selectedId, openConversation]);
 
+  // Coming back to the tab marks the open chat as read.
+  useEffect(() => {
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && socket && authed && selectedRef.current) {
+        openConversation(socket, selectedRef.current).catch(() => {});
+      }
+    };
+    document.addEventListener('visibilitychange', onVisible);
+    return () => document.removeEventListener('visibilitychange', onVisible);
+  }, [socket, authed, openConversation]);
+
   const sorted = useMemo(() => {
     const q = query.trim().toLowerCase();
     return Object.values(conversations)
@@ -183,80 +196,65 @@ export default function OwnerApp() {
 
   const selected = selectedId ? conversations[selectedId] : null;
 
+  const ownerName = settings?.ownerName || 'Me';
+
   return (
-    <div className="h-[100dvh] flex bg-zinc-50 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100">
-      {/* Conversation list */}
-      <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full md:w-80 lg:w-96 flex-col border-r border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-900`}>
-        <div className="px-4 pt-4 pb-3 space-y-3 border-b border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center gap-2">
-            <Avatar name={settings?.ownerName || 'Me'} size="md" online={connected} />
-            <div className="flex-1 min-w-0">
-              <h1 className="font-semibold leading-tight truncate">Inbox</h1>
-              <p className="text-xs text-zinc-500 truncate">
-                {connected ? `You're online as ${settings?.ownerName}` : 'Reconnecting…'}
-              </p>
-            </div>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-            <button
-              onClick={() => setShowSettings(true)}
-              className="p-2 rounded-full text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              title="Settings"
-              aria-label="Settings"
-            >
-              <SettingsIcon size={18} />
-            </button>
-          </div>
+    <AppFrame>
+      {/* Chat list */}
+      <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full md:w-[340px] lg:w-[400px] shrink-0 flex-col bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800`}>
+        <ChatHeader
+          name={ownerName}
+          online={connected}
+          subtitle={connected ? 'online · your inbox' : 'reconnecting…'}
+          actions={
+            <>
+              <ThemeToggle theme={theme} onToggle={toggleTheme} />
+              <IconButton onClick={() => setShowSettings(true)} title="Settings">
+                <SettingsIcon size={20} />
+              </IconButton>
+            </>
+          }
+        />
+        <div className="px-3 py-2">
           <div className="relative">
-            <Search size={16} className="absolute left-3 top-1/2 -translate-y-1/2 text-zinc-400" />
+            <Search size={16} className="absolute left-3.5 top-1/2 -translate-y-1/2 text-zinc-400" />
             <input
               value={query}
               onChange={(e) => setQuery(e.target.value)}
-              placeholder="Search conversations"
-              className="w-full rounded-xl bg-zinc-100 dark:bg-zinc-800 pl-9 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-accent/30 placeholder:text-zinc-400"
+              placeholder="Search or find a chat"
+              className="w-full rounded-lg bg-panel pl-10 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-accent/30 placeholder:text-zinc-400"
             />
           </div>
         </div>
+        {totalUnread > 0 && !query && (
+          <div className="px-4 pb-1 text-xs font-medium text-accent">
+            {totalUnread} unread message{totalUnread > 1 ? 's' : ''}
+          </div>
+        )}
 
         <div className="flex-1 overflow-y-auto">
           {sorted.length === 0 ? (
             <div className="h-full flex flex-col items-center justify-center text-center px-8 text-zinc-500">
               <Inbox size={36} className="mb-3 text-zinc-300 dark:text-zinc-700" />
-              <p className="font-medium text-zinc-700 dark:text-zinc-300">{query ? 'No matches' : 'No conversations yet'}</p>
-              {!query && <p className="text-sm mt-1">Share your chat link and messages from visitors will show up here in real time.</p>}
+              <p className="font-medium text-zinc-700 dark:text-zinc-300">{query ? 'No chats found' : 'No chats yet'}</p>
+              {!query && <p className="text-sm mt-1">Share your chat link. When someone writes to you, their chat appears here straight away.</p>}
               {!query && <CopyLinkButton className="mt-4" />}
             </div>
           ) : (
             sorted.map((c) => (
-              <button
+              <ChatListItem
                 key={c.id}
+                name={c.visitorName}
+                online={c.online}
+                active={c.id === selectedId}
+                typing={typing[c.id]}
+                unread={c.unreadForOwner}
+                mine={c.lastMessage?.from === 'owner'}
+                read={!!c.lastMessage && c.visitorLastReadAt >= c.lastMessage.timestamp}
+                preview={c.lastMessage?.text}
+                time={c.lastMessage ? formatRelative(c.lastMessage.timestamp) : ''}
                 onClick={() => setSelectedId(c.id)}
-                className={`w-full flex items-center gap-3 px-4 py-3 text-left transition-colors cursor-pointer border-l-2 ${
-                  c.id === selectedId ? 'bg-accent/5 dark:bg-accent/10 border-accent' : 'border-transparent hover:bg-zinc-50 dark:hover:bg-zinc-800/60'
-                }`}
-              >
-                <Avatar name={c.visitorName} online={c.online} />
-                <div className="flex-1 min-w-0">
-                  <div className="flex items-baseline gap-2">
-                    <span className={`truncate ${c.unreadForOwner ? 'font-semibold' : 'font-medium'}`}>{c.visitorName}</span>
-                    <span className="ml-auto text-[11px] text-zinc-400 shrink-0">{c.lastMessage && formatRelative(c.lastMessage.timestamp)}</span>
-                  </div>
-                  <div className="flex items-center gap-2">
-                    <span className={`text-sm truncate ${c.unreadForOwner ? 'text-zinc-800 dark:text-zinc-200' : 'text-zinc-500'}`}>
-                      {typing[c.id] ? <em className="text-accent not-italic">typing…</em> : (
-                        <>
-                          {c.lastMessage?.from === 'owner' && 'You: '}
-                          {c.lastMessage?.text}
-                        </>
-                      )}
-                    </span>
-                    {c.unreadForOwner > 0 && (
-                      <span className="ml-auto shrink-0 min-w-5 h-5 px-1.5 rounded-full bg-accent text-white text-[11px] font-semibold flex items-center justify-center">
-                        {c.unreadForOwner}
-                      </span>
-                    )}
-                  </div>
-                </div>
-              </button>
+              />
             ))
           )}
         </div>
@@ -266,63 +264,59 @@ export default function OwnerApp() {
       <section className={`${selected ? 'flex' : 'hidden md:flex'} flex-1 flex-col min-w-0`}>
         {selected ? (
           <>
-            <header className="flex items-center gap-3 px-3 sm:px-5 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-white/90 dark:bg-zinc-900/90 backdrop-blur">
-              <button
-                onClick={() => setSelectedId(null)}
-                className="md:hidden p-2 -ml-1 rounded-full text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800 cursor-pointer"
-                aria-label="Back to inbox"
-              >
-                <ArrowLeft size={20} />
-              </button>
-              <Avatar name={selected.visitorName} online={selected.online} />
-              <div className="flex-1 min-w-0">
-                <h2 className="font-semibold truncate">{selected.visitorName}</h2>
-                <p className="text-xs text-zinc-500 truncate flex items-center gap-1.5">
-                  <span>{typing[selected.id] ? 'typing…' : selected.online ? 'Online now' : 'Offline · they will see your reply when they come back'}</span>
-                </p>
-              </div>
-              {selected.visitorEmail && (
-                <a
-                  href={`mailto:${selected.visitorEmail}`}
-                  className="hidden sm:flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent px-3 py-1.5 rounded-full hover:bg-accent/10 transition-colors"
-                  title={`Email ${selected.visitorEmail}`}
-                >
-                  <Mail size={16} />
-                  <span className="max-w-[180px] truncate">{selected.visitorEmail}</span>
-                </a>
-              )}
-              <button
-                onClick={() => remove(selected.id)}
-                className="p-2 rounded-full text-zinc-400 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
-                title="Delete conversation"
-                aria-label="Delete conversation"
-              >
-                <Trash2 size={18} />
-              </button>
-            </header>
+            <ChatHeader
+              name={selected.visitorName}
+              online={selected.online}
+              onBack={() => setSelectedId(null)}
+              highlight={!!typing[selected.id]}
+              subtitle={typing[selected.id] ? 'typing…' : selected.online ? 'online' : formatLastSeen(selected.lastSeenAt)}
+              actions={
+                <>
+                  {selected.visitorEmail && (
+                    <a
+                      href={`mailto:${selected.visitorEmail}`}
+                      className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                      title={`Email ${selected.visitorEmail}`}
+                      aria-label={`Email ${selected.visitorEmail}`}
+                    >
+                      <Mail size={20} />
+                    </a>
+                  )}
+                  <IconButton onClick={() => remove(selected.id)} title="Delete chat" danger>
+                    <Trash2 size={20} />
+                  </IconButton>
+                </>
+              }
+            />
             <MessageList
               messages={threads[selected.id] || []}
               me="owner"
-              typingLabel={typing[selected.id] ? `${selected.visitorName} is typing…` : null}
+              typing={!!typing[selected.id]}
+              otherReadAt={selected.visitorLastReadAt}
+              intro={
+                selected.visitorEmail ? (
+                  <div className="flex justify-center mb-2">
+                    <span className="text-[12px] text-zinc-600 dark:text-zinc-300 bg-amber-50 dark:bg-zinc-800 px-3 py-1.5 rounded-lg shadow-sm">
+                      {selected.visitorName} left their email: {selected.visitorEmail}
+                    </span>
+                  </div>
+                ) : null
+              }
             />
             <Composer
               resetKey={selected.id}
               onSend={send}
               onTyping={(t) => socket?.emit('typing', { conversationId: selected.id, isTyping: t })}
               disabled={!connected}
-              placeholder={`Reply to ${selected.visitorName}…`}
+              placeholder="Type a message"
             />
           </>
         ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-center px-8 text-zinc-500">
-            <div className="w-16 h-16 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-4">
-              <Inbox size={30} />
-            </div>
-            <p className="font-medium text-zinc-700 dark:text-zinc-300">Pick a conversation</p>
-            <p className="text-sm mt-1 max-w-xs">
-              {totalUnread > 0 ? `You have ${totalUnread} unread message${totalUnread > 1 ? 's' : ''}.` : "You're all caught up."}
-            </p>
-          </div>
+          <EmptyPane title="Your inbox">
+            {totalUnread > 0
+              ? `You have ${totalUnread} unread message${totalUnread > 1 ? 's' : ''}. Pick a chat on the left to reply.`
+              : 'Pick a chat on the left to reply. New messages from visitors appear in real time.'}
+          </EmptyPane>
         )}
       </section>
 
@@ -348,7 +342,7 @@ export default function OwnerApp() {
           />
         )}
       </AnimatePresence>
-    </div>
+    </AppFrame>
   );
 }
 

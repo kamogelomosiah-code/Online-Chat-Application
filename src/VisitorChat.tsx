@@ -2,9 +2,11 @@ import { FormEvent, useCallback, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { motion } from 'motion/react';
 import { LogOut, MessageCircle, Volume2, VolumeX } from 'lucide-react';
+import { ChatHeader, ChatListItem, IconButton } from './components/ChatParts';
+import { AppFrame } from './components/AppFrame';
 import { createSocket, request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
-import { playChime, previewText, randomId, showDesktopNotification } from './lib/utils';
+import { formatLastSeen, formatRelative, playChime, previewText, randomId, showDesktopNotification } from './lib/utils';
 import { Ack, Message, Settings } from './types';
 import { Avatar } from './components/Avatar';
 import { MessageList } from './components/MessageList';
@@ -51,6 +53,7 @@ export default function VisitorChat() {
       setMessages(res.messages);
       setSeenAt(res.ownerLastReadAt);
       setSettings(res.settings);
+      if (document.visibilityState === 'visible') s.emit('visitor:read');
     },
     [visitorId],
   );
@@ -66,7 +69,9 @@ export default function VisitorChat() {
     });
     s.on('disconnect', () => setConnected(false));
     s.on('settings', (st: Settings) => setSettings(st));
-    s.on('owner:status', ({ online }: { online: boolean }) => setSettings((prev) => (prev ? { ...prev, ownerOnline: online } : prev)));
+    s.on('owner:status', ({ online, lastSeenAt }: { online: boolean; lastSeenAt: number }) =>
+      setSettings((prev) => (prev ? { ...prev, ownerOnline: online, ownerLastSeenAt: lastSeenAt } : prev)),
+    );
     s.on('visitor:seen', ({ at }: { at: number }) => setSeenAt(at));
     s.on('typing', ({ from, isTyping }: { from: string; isTyping: boolean }) => {
       if (from === 'owner') setOwnerTyping(isTyping);
@@ -75,12 +80,19 @@ export default function VisitorChat() {
       setMessages((prev) => (prev.some((m) => m.id === msg.id) ? prev : [...prev, msg]));
       if (msg.from === 'owner') {
         setOwnerTyping(false);
-        if (soundRef.current) playChime();
+        if (document.visibilityState === 'visible') s.emit('visitor:read');
+        if (soundRef.current && !document.hasFocus()) playChime();
         showDesktopNotification('New reply', previewText(msg));
       }
     });
 
+    const onVisible = () => {
+      if (document.visibilityState === 'visible' && profileRef.current) s.emit('visitor:read');
+    };
+    document.addEventListener('visibilitychange', onVisible);
+
     return () => {
+      document.removeEventListener('visibilitychange', onVisible);
       s.disconnect();
     };
   }, [hello]);
@@ -126,71 +138,93 @@ export default function VisitorChat() {
 
   const ownerName = settings?.ownerName || '…';
   const ownerOnline = !!settings?.ownerOnline;
+  const status = !connected
+    ? 'connecting…'
+    : ownerTyping
+      ? 'typing…'
+      : ownerOnline
+        ? 'online'
+        : settings?.ownerLastSeenAt
+          ? formatLastSeen(settings.ownerLastSeenAt)
+          : "away · I'll reply soon";
+  const last = messages[messages.length - 1];
+
+  const actions = (
+    <>
+      <IconButton onClick={() => setSoundOn(!soundOn)} title={soundOn ? 'Mute sounds' : 'Turn sounds on'}>
+        {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+      </IconButton>
+      <ThemeToggle theme={theme} onToggle={toggleTheme} />
+      <IconButton onClick={leave} title="Leave chat on this device" danger>
+        <LogOut size={20} />
+      </IconButton>
+    </>
+  );
+
+  if (!profile) {
+    return (
+      <AppFrame>
+        <div className="flex-1 flex flex-col bg-white dark:bg-zinc-900">
+          <ChatHeader name={ownerName} online={ownerOnline} subtitle={status} actions={<ThemeToggle theme={theme} onToggle={toggleTheme} />} />
+          <JoinForm ownerName={ownerName} welcome={settings?.welcomeMessage} onJoin={handleJoin} error={joinError} busy={joining || !connected} />
+        </div>
+      </AppFrame>
+    );
+  }
 
   return (
-    <div className="min-h-[100dvh] bg-gradient-to-br from-indigo-50 via-white to-sky-50 dark:from-zinc-950 dark:via-zinc-950 dark:to-indigo-950/40 text-zinc-900 dark:text-zinc-100 flex sm:items-center justify-center sm:p-6">
-      <motion.main
-        initial={{ opacity: 0, y: 12 }}
-        animate={{ opacity: 1, y: 0 }}
-        className="w-full sm:max-w-xl h-[100dvh] sm:h-[min(780px,92dvh)] flex flex-col bg-white/80 dark:bg-zinc-900/80 backdrop-blur-xl sm:rounded-3xl sm:border border-zinc-200/80 dark:border-zinc-800 sm:shadow-2xl sm:shadow-indigo-500/5 overflow-hidden"
-      >
-        {/* Header */}
-        <header className="flex items-center gap-3 px-4 sm:px-5 py-3.5 border-b border-zinc-200/80 dark:border-zinc-800">
-          <Avatar name={ownerName} size="lg" online={ownerOnline} />
-          <div className="flex-1 min-w-0">
-            <h1 className="font-semibold text-base truncate">{ownerName}</h1>
-            <p className="text-xs text-zinc-500 truncate">
-              {!connected ? 'Connecting…' : ownerOnline ? 'Online now' : "Away · I'll reply soon"}
-            </p>
-          </div>
-          {profile && (
-            <button
-              onClick={() => setSoundOn(!soundOn)}
-              className="p-2 rounded-full text-zinc-500 hover:text-zinc-900 hover:bg-zinc-100 dark:hover:text-white dark:hover:bg-zinc-800 transition-colors cursor-pointer"
-              title={soundOn ? 'Mute sounds' : 'Turn sounds on'}
-              aria-label="Toggle sounds"
-            >
-              {soundOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
-            </button>
-          )}
-          <ThemeToggle theme={theme} onToggle={toggleTheme} />
-          {profile && (
-            <button
-              onClick={leave}
-              className="p-2 rounded-full text-zinc-500 hover:text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 transition-colors cursor-pointer"
-              title="Leave chat on this device"
-              aria-label="Leave chat"
-            >
-              <LogOut size={18} />
-            </button>
-          )}
-        </header>
+    <AppFrame>
+      {/* Chat list (wide screens): there is just the one chat, with the owner. */}
+      <aside className="hidden md:flex w-[340px] lg:w-[380px] shrink-0 flex-col bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800">
+        <ChatHeader name={profile.name} subtitle="You" actions={actions} />
+        <div className="px-4 py-2.5 text-xs font-medium text-zinc-500 uppercase tracking-wide">Chats</div>
+        <ChatListItem
+          name={ownerName}
+          online={ownerOnline}
+          active
+          typing={ownerTyping}
+          mine={last?.from === 'visitor'}
+          read={!!last && seenAt >= last.timestamp}
+          preview={last ? previewText(last) : settings?.welcomeMessage}
+          time={last ? formatRelative(last.timestamp) : ''}
+          onClick={() => {}}
+        />
+        <p className="mt-auto p-4 text-xs text-zinc-400 text-center">Your chat is saved on this device so you can come back to it.</p>
+      </aside>
 
-        {profile ? (
-          <>
-            <MessageList
-              messages={messages}
-              me="visitor"
-              seenAt={seenAt}
-              typingLabel={ownerTyping ? `${ownerName} is typing…` : null}
-              intro={
-                settings?.welcomeMessage ? (
-                  <div className="flex gap-2.5 items-end pb-2">
-                    <Avatar name={ownerName} size="sm" />
-                    <div className="max-w-[80%] bg-white dark:bg-zinc-800 border border-zinc-200/70 dark:border-zinc-700/60 rounded-2xl rounded-bl-md px-3.5 py-2 text-[15px] leading-relaxed shadow-sm">
-                      {settings.welcomeMessage}
-                    </div>
+      <section className="flex-1 min-w-0 flex flex-col">
+        <ChatHeader
+          name={ownerName}
+          online={ownerOnline}
+          subtitle={status}
+          highlight={ownerTyping}
+          actions={<div className="flex md:hidden">{actions}</div>}
+        />
+        <MessageList
+          messages={messages}
+          me="visitor"
+          otherReadAt={seenAt}
+          typing={ownerTyping}
+          intro={
+            <>
+              <div className="flex justify-center mb-2">
+                <span className="text-[12px] text-zinc-600 dark:text-zinc-300 bg-amber-50 dark:bg-zinc-800 px-3 py-1.5 rounded-lg shadow-sm text-center max-w-sm">
+                  Messages here go straight to {ownerName}.
+                </span>
+              </div>
+              {settings?.welcomeMessage && (
+                <div className="flex justify-start mt-2.5">
+                  <div className="bubble bubble-in has-tail relative max-w-[85%] sm:max-w-[65%] rounded-lg rounded-tl-none bg-white dark:bg-zinc-800 shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] px-2.5 py-1.5 text-[14.5px] leading-[1.4]">
+                    {settings.welcomeMessage}
                   </div>
-                ) : null
-              }
-            />
-            <Composer onSend={handleSend} onTyping={(t) => socket?.emit('typing', { isTyping: t })} disabled={!connected} placeholder={`Message ${ownerName}…`} />
-          </>
-        ) : (
-          <JoinForm ownerName={ownerName} welcome={settings?.welcomeMessage} onJoin={handleJoin} error={joinError} busy={joining || !connected} />
-        )}
-      </motion.main>
-    </div>
+                </div>
+              )}
+            </>
+          }
+        />
+        <Composer onSend={handleSend} onTyping={(t) => socket?.emit('typing', { isTyping: t })} disabled={!connected} placeholder="Type a message" />
+      </section>
+    </AppFrame>
   );
 }
 
@@ -220,7 +254,7 @@ function JoinForm({
     'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
 
   return (
-    <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-8">
+    <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-8 w-full max-w-md mx-auto">
       <div className="w-14 h-14 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-5">
         <MessageCircle size={28} />
       </div>
