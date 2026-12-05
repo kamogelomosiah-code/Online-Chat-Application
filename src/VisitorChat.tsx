@@ -189,7 +189,10 @@ export default function VisitorChat() {
           time={last ? formatRelative(last.timestamp) : ''}
           onClick={() => {}}
         />
-        <p className="mt-auto p-4 text-xs text-zinc-400 text-center">Your chat is saved on this device so you can come back to it.</p>
+        <p className="mt-auto p-4 text-xs text-zinc-400 text-center">
+          Your chat is saved on this device so you can come back to it.
+          <a href="/admin" className="block mt-2 hover:text-accent">Owner sign in</a>
+        </p>
       </aside>
 
       <section className="flex-1 min-w-0 flex flex-col">
@@ -282,6 +285,9 @@ function JoinForm({
         </button>
       </form>
       <p className="text-xs text-zinc-400 mt-6 text-center">Your conversation is saved on this device so you can come back to it.</p>
+      <a href="/admin" className="text-xs text-zinc-400 hover:text-accent mt-3 text-center">
+        Are you the owner? Sign in to your inbox
+      </a>
     </div>
   );
 }

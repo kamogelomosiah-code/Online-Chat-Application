@@ -13,14 +13,10 @@ const MAX_TEXT = 4000;
 const MAX_NAME = 40;
 const MAX_ATTACHMENT_CHARS = 4_000_000; // ~3 MB file once base64 encoded
 
-let ownerPassword = process.env.OWNER_PASSWORD || "";
-if (!ownerPassword) {
-  ownerPassword = crypto.randomBytes(9).toString("base64url");
-  console.warn(
-    `\n[chat] OWNER_PASSWORD is not set. A temporary owner password was generated for this run:\n\n    ${ownerPassword}\n\n` +
-      `Set OWNER_PASSWORD in your environment (or .env) to choose your own.\n`,
-  );
-}
+// If OWNER_PASSWORD is set on the host it is the owner password. Otherwise the
+// owner creates one on the /admin page the first time they open it.
+const envPassword = process.env.OWNER_PASSWORD || "";
+const MIN_PASSWORD = 8;
 
 const store = new ChatStore(DATA_FILE, {
   ownerName: process.env.OWNER_NAME || "Support",
@@ -98,7 +94,16 @@ async function startServer() {
   const onlineVisitors = () => new Set(visitorSockets.keys());
   const ownerOnline = () => (io.sockets.adapter.rooms.get("owner")?.size || 0) > 0;
 
-  const publicSettings = () => ({ ...store.settings, ownerOnline: ownerOnline(), ownerLastSeenAt: store.ownerLastSeenAt });
+  const needsSetup = () => !envPassword && !store.hasOwnerPassword();
+  const checkPassword = (password: string) =>
+    envPassword ? safeEqual(password, envPassword) : store.verifyOwnerPassword(password);
+  const publicSettings = () => ({
+    ...store.settings,
+    ownerOnline: ownerOnline(),
+    ownerLastSeenAt: store.ownerLastSeenAt,
+    needsSetup: needsSetup(),
+    passwordFromHost: !!envPassword,
+  });
 
   function pushConversationToOwner(convo: Conversation) {
     io.to("owner").emit("owner:conversation", summarize(convo, onlineVisitors()));
@@ -144,9 +149,33 @@ async function startServer() {
       if (typeof ack !== "function") return;
       if (!loginLimiter(ip)) return ack({ ok: false, error: "Too many attempts. Wait a minute and try again." });
       const password = typeof data?.password === "string" ? data.password : "";
-      if (!password || !safeEqual(password, ownerPassword)) {
+      if (needsSetup()) return ack({ ok: false, error: "Create your password first.", needsSetup: true });
+      if (!password || !checkPassword(password)) {
         return ack({ ok: false, error: "That password is not right." });
       }
+      ack(becomeOwner(store.createOwnerToken()));
+    });
+
+    socket.on("owner:setup", (data: { password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!needsSetup()) return ack({ ok: false, error: "A password already exists. Sign in instead." });
+      const password = typeof data?.password === "string" ? data.password : "";
+      if (password.length < MIN_PASSWORD) return ack({ ok: false, error: `Use at least ${MIN_PASSWORD} characters.` });
+      store.setOwnerPassword(password);
+      console.log("[chat] Owner password created.");
+      io.emit("settings", publicSettings());
+      ack(becomeOwner(store.createOwnerToken()));
+    });
+
+    socket.on("owner:change-password", (data: { current?: unknown; next?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function" || role !== "owner") return;
+      if (envPassword) return ack({ ok: false, error: "Your password is set on your host (OWNER_PASSWORD). Change it there." });
+      if (!loginLimiter(ip)) return ack({ ok: false, error: "Too many attempts. Wait a minute and try again." });
+      const current = typeof data?.current === "string" ? data.current : "";
+      const next = typeof data?.next === "string" ? data.next : "";
+      if (!checkPassword(current)) return ack({ ok: false, error: "Your current password is not right." });
+      if (next.length < MIN_PASSWORD) return ack({ ok: false, error: `Use at least ${MIN_PASSWORD} characters.` });
+      store.setOwnerPassword(next);
       ack(becomeOwner(store.createOwnerToken()));
     });
 
@@ -292,6 +321,7 @@ async function startServer() {
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
     console.log(`Owner inbox: http://localhost:${PORT}/admin`);
+    if (needsSetup()) console.log("[chat] No owner password yet: open /admin to create one.");
   });
 }
 
