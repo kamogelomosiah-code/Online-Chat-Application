@@ -5,6 +5,7 @@ import {
   ArrowLeft, Bell, BellOff, Check, Inbox, Link as LinkIcon, Lock, LogOut, Mail, Phone, Search, Settings as SettingsIcon, Trash2, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { createSocket, request } from './lib/socket';
+import { uploadFile } from './lib/upload';
 import { useStoredState, useTheme } from './lib/prefs';
 import { formatLastSeen, formatRelative, playChime, previewText, showDesktopNotification } from './lib/utils';
 import { Ack, ConversationSummary, Message, Settings } from './types';
@@ -168,7 +169,7 @@ export default function OwnerApp() {
     setConversations({});
   };
 
-  const send = async (body: { text?: string; image?: string; audio?: string }) => {
+  const send = async (body: { text?: string; image?: string; audio?: string; fileId?: string }) => {
     if (!socket || !selectedId) return false;
     try {
       const res = await request<Ack & { message?: Message }>(socket, 'message:send', { ...body, conversationId: selectedId });
@@ -324,6 +325,7 @@ export default function OwnerApp() {
             <Composer
               resetKey={selected.id}
               onSend={send}
+              onUpload={token ? (file, name) => uploadFile(token, file, name) : undefined}
               onTyping={(t) => socket?.emit('typing', { conversationId: selected.id, isTyping: t })}
               disabled={!connected}
               placeholder="Type a message"

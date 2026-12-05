@@ -8,6 +8,9 @@
  * Email (first one that is set up wins):
  *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com)
  *   2. SMTP_HOST + SMTP_USER + SMTP_PASS      -> any SMTP server, e.g. Gmail
+ *      (Render's free plan blocks SMTP, so this only works on other hosts)
+ *   3. MASTERAPI_URL + MASTERAPI_KEY          -> MasterAPI one-time codes, when
+ *      email is set up there (it sends and checks the code itself)
  *
  * SMS (first one that is set up wins):
  *   1. SMSPORTAL_CLIENT_ID + SMSPORTAL_SECRET -> SMSPortal (South Africa)
@@ -15,15 +18,39 @@
  *      + TWILIO_FROM or TWILIO_MESSAGING_SERVICE_SID -> Twilio
  */
 
+import { masterApi, masterApiConfig, MasterApiError } from "./masterapi";
+
 const env = (name: string) => (process.env[name] || "").trim();
 const APP_NAME = () => env("APP_NAME") || "Chat";
 
 export type Channel = "email" | "sms";
 
-export function emailProvider(): "resend" | "smtp" | null {
+export function emailProvider(): "resend" | "smtp" | "masterapi" | null {
   if (env("RESEND_API_KEY") && env("EMAIL_FROM")) return "resend";
   if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
+  if (masterApiConfig() && env("MASTERAPI_EMAIL_CODES") !== "false") return "masterapi";
   return null;
+}
+
+/**
+ * Asks MasterAPI to email a code. Returns false when MasterAPI has no email
+ * set up (the caller then falls back to test mode).
+ */
+export async function sendMasterApiCode(to: string): Promise<boolean> {
+  try {
+    await masterApi("POST", "/otp/send", { body: { to, purpose: "chat-signup" } });
+    return true;
+  } catch (err) {
+    if (err instanceof MasterApiError && err.status === 503) {
+      console.log(`[signup] MasterAPI has no email set up yet (${err.message}). Using test mode.`);
+      return false;
+    }
+    throw err;
+  }
+}
+
+export async function checkMasterApiCode(to: string, code: string): Promise<{ valid: boolean; reason?: string }> {
+  return masterApi("POST", "/otp/verify", { body: { to, code, purpose: "chat-signup" } });
 }
 
 export function smsProvider(): "smsportal" | "twilio" | null {
@@ -63,6 +90,7 @@ async function sendEmail(to: string, code: string) {
 </div>`;
 
   const provider = emailProvider();
+  if (provider === "masterapi") throw new Error("MasterAPI codes are sent with sendMasterApiCode");
   if (provider === "resend") {
     await check(
       await fetch("https://api.resend.com/emails", {

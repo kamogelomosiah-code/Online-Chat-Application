@@ -2,6 +2,7 @@ import fs from "fs";
 import path from "path";
 import crypto from "crypto";
 import { Readable } from "stream";
+import { masterApi, masterApiConfig, MasterApiError } from "./masterapi";
 
 export interface FileMeta {
   id: string;
@@ -15,12 +16,14 @@ export interface FileMeta {
 /**
  * Where shared photos, voice notes, videos and documents are kept.
  *
- * - With MONGODB_URI set they go into MongoDB (GridFS), so they survive
+ * - With MASTERAPI_URL + MASTERAPI_KEY set they go to MasterAPI's Files service
+ *   (folder chat-uploads/), with a small in-memory cache for quick viewing.
+ * - Else with MONGODB_URI set they go into MongoDB (GridFS), so they survive
  *   restarts on hosts with a temporary disk. A free Atlas cluster holds 512 MB.
  * - Otherwise they are files under data/uploads (or UPLOADS_DIR).
  */
 export interface FileStore {
-  readonly kind: "mongodb" | "disk";
+  readonly kind: "masterapi" | "mongodb" | "disk";
   save(meta: Omit<FileMeta, "id" | "createdAt">, data: Buffer): Promise<FileMeta>;
   meta(id: string): Promise<FileMeta | null>;
   open(id: string): Promise<{ meta: FileMeta; stream: Readable } | null>;
@@ -94,7 +97,84 @@ export async function mongoFileStore(uri: string): Promise<FileStore> {
   };
 }
 
+interface MasterFile {
+  id: string;
+  path: string;
+  name: string;
+  size: number;
+  type: string;
+  createdAt: string;
+}
+
+export function masterApiFileStore(): FileStore {
+  const CACHE_BYTES = (Number(process.env.FILE_CACHE_MB) || 64) * 1024 * 1024;
+  const metaCache = new Map<string, FileMeta>();
+  // Insertion-ordered map used as a small LRU of file contents.
+  const dataCache = new Map<string, Buffer>();
+  let cached = 0;
+  const remember = (id: string, buf: Buffer) => {
+    if (buf.length > CACHE_BYTES / 4) return;
+    dataCache.delete(id);
+    dataCache.set(id, buf);
+    cached += buf.length;
+    for (const [k, v] of dataCache) {
+      if (cached <= CACHE_BYTES) break;
+      dataCache.delete(k);
+      cached -= v.length;
+    }
+  };
+  const toMeta = (f: MasterFile): FileMeta => ({
+    id: f.id,
+    name: f.name,
+    type: f.type,
+    size: f.size,
+    ownerId: "",
+    createdAt: Date.parse(f.createdAt) || Date.now(),
+  });
+  const cleanName = (name: string) => name.replace(/[\u0000-\u001f<>:"|?*\\/]/g, "_").replace(/^\.+/, "_").slice(0, 100) || "file";
+
+  return {
+    kind: "masterapi",
+    async save(m, data) {
+      const path = `chat-uploads/${crypto.randomBytes(9).toString("base64url")}/${cleanName(m.name)}`;
+      const res = await masterApi<{ data: MasterFile }>("POST", `/files?path=${encodeURIComponent(path)}`, { raw: data, type: m.type });
+      const meta = { ...toMeta(res.data), ownerId: m.ownerId };
+      metaCache.set(meta.id, meta);
+      remember(meta.id, data);
+      return meta;
+    },
+    async meta(id) {
+      if (!isFileId(id)) return null;
+      const hit = metaCache.get(id);
+      if (hit) return hit;
+      try {
+        const res = await masterApi<{ data: MasterFile }>("GET", `/files/${encodeURIComponent(id)}`);
+        const meta = toMeta(res.data);
+        metaCache.set(id, meta);
+        return meta;
+      } catch (err) {
+        if (err instanceof MasterApiError && (err.status === 404 || err.status === 400)) return null;
+        throw err;
+      }
+    },
+    async open(id) {
+      const meta = await this.meta(id);
+      if (!meta) return null;
+      let buf = dataCache.get(id);
+      if (!buf) {
+        buf = await masterApi<Buffer>("GET", `/files/${encodeURIComponent(id)}/content`, { as: "buffer" });
+        remember(id, buf);
+      }
+      return { meta: { ...meta, size: buf.length }, stream: Readable.from(buf) };
+    },
+  };
+}
+
 export async function makeFileStore(dir: string): Promise<FileStore> {
+  if (masterApiConfig()) {
+    console.log("[files] Shared files are saved in MasterAPI (Files, folder chat-uploads/).");
+    return masterApiFileStore();
+  }
   const uri = process.env.MONGODB_URI;
   if (uri) {
     try {

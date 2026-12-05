@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
-import { Headset, LogOut, MessageCircle, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
+import { Headset, LogOut, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
 import { AppFrame } from './components/AppFrame';
 import { Avatar } from './components/Avatar';
 import { ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
@@ -9,17 +9,24 @@ import { MessageList } from './components/MessageList';
 import { ThemeToggle } from './components/ThemeToggle';
 import { FeedPanel, PeoplePanel, ProfileView } from './app/panels';
 import { SectionNote } from './app/parts';
+import { ArticleView, ContactsView } from './app/more';
 import { request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
 import { uploadFile } from './lib/upload';
 import { formatLastSeen, formatRelative, playChime, previewText, showDesktopNotification } from './lib/utils';
-import { Ack, DirectChatSummary, Me, Message, Post, PublicProfile, Settings, UserProfile } from './types';
+import { Ack, DirectChatSummary, FeedMode, Me, Message, Post, PublicProfile, Settings, Topic, UserProfile } from './types';
 
 type Tab = 'chats' | 'updates' | 'people';
-type View = { kind: 'dm'; userId: string } | { kind: 'support' } | { kind: 'profile'; userId: string };
+type View =
+  | { kind: 'dm'; userId: string }
+  | { kind: 'support' }
+  | { kind: 'profile'; userId: string }
+  | { kind: 'post'; post: Post }
+  | { kind: 'contacts' };
 
 interface HelloResponse extends Ack {
   me: Me;
+  followingIds: string[];
   chats: DirectChatSummary[];
   settings: Settings;
   signedOut?: boolean;
@@ -71,7 +78,13 @@ export default function MainApp({
   const [supportReadAt, setSupportReadAt] = useState(() => Number(localStorage.getItem('support_read_at') || 0));
   const [ownerTyping, setOwnerTyping] = useState(false);
 
-  // Status feed.
+  // Who I follow (to place live posts in the Following feed) and who follows me.
+  const [followingIds, setFollowingIds] = useState<string[]>([]);
+  const [followers, setFollowers] = useState<PublicProfile[]>([]);
+
+  // Updates: posts, the feed being shown, topics.
+  const [feed, setFeed] = useStoredState<FeedMode>('pref_feed', { mode: 'following' });
+  const [topics, setTopics] = useState<Topic[]>([]);
   const [posts, setPosts] = useState<Post[]>([]);
   const [feedLoading, setFeedLoading] = useState(false);
   const [feedVersion, setFeedVersion] = useState(0);
@@ -87,6 +100,12 @@ export default function MainApp({
   soundRef.current = soundOn;
   const threadsRef = useRef(threads);
   threadsRef.current = threads;
+  const feedRef = useRef(feed);
+  feedRef.current = feed;
+  const followingRef = useRef(new Set<string>());
+  followingRef.current = new Set(followingIds);
+  const topicsRef = useRef(topics);
+  topicsRef.current = topics;
 
   const visible = () => document.visibilityState === 'visible';
 
@@ -99,14 +118,29 @@ export default function MainApp({
 
   const loadFeed = useCallback(async () => {
     setFeedLoading(true);
+    const f = feedRef.current;
     try {
-      const res = await request<Ack & { posts: Post[] }>(socket, 'feed:get', {});
-      if (res.ok) setPosts(res.posts);
+      const [res, t] = await Promise.all([
+        request<Ack & { posts: Post[] }>(socket, 'feed:get', f),
+        request<Ack & { topics: Topic[] }>(socket, 'topics:list', {}),
+      ]);
+      if (res.ok && feedRef.current === f) setPosts(res.posts);
+      if (t.ok) setTopics(t.topics);
+    } catch {
+      /* shown as an empty feed; reloads on reconnect */
     } finally {
       setFeedLoading(false);
       setNewPosts(0);
     }
   }, [socket]);
+
+  const loadFollowers = useCallback(
+    async (myId: string) => {
+      const res = await request<Ack & { users: PublicProfile[] }>(socket, 'user:connections', { userId: myId, which: 'followers' }).catch(() => null);
+      if (res?.ok) setFollowers(res.users);
+    },
+    [socket],
+  );
 
   const openDm = useCallback(
     async (userId: string) => {
@@ -131,6 +165,8 @@ export default function MainApp({
         return;
       }
       setMe(res.me);
+      setFollowingIds(res.followingIds || []);
+      loadFollowers(res.me.id);
       setSettings(res.settings);
       setChats(Object.fromEntries(res.chats.map((c) => [c.user.id, c])));
       const sup = await request<SupportHello>(socket, 'visitor:hello', { token }).catch(() => null);
@@ -164,7 +200,7 @@ export default function MainApp({
       if (fromOther) {
         setTyping((t) => ({ ...t, [otherId]: false }));
         if (soundRef.current && (!open || !document.hasFocus())) playChime();
-        showDesktopNotification(chat.user.name, previewText({ text: message.text, image: message.attachment?.kind === 'image' ? 'x' : undefined, audio: message.attachment?.kind === 'audio' ? 'x' : undefined }) || 'New message', () => openDm(otherId));
+        showDesktopNotification(chat.user.name, previewText(message) || 'New message', () => openDm(otherId));
       }
     };
     const onDmRead = ({ userId, at }: { userId: string; at: number }) =>
@@ -176,11 +212,22 @@ export default function MainApp({
       setDmUser((d) => (d && d.id === userId ? { ...d, online, lastSeenAt } : d));
     };
     const onPostNew = (post: Post) => {
-      setPosts((list) => (list.some((p) => p.id === post.id) ? list : [post, ...list]));
-      if (post.userId !== meRef.current?.id && tabRef.current !== 'updates') setNewPosts((n) => n + 1);
+      const f = feedRef.current;
+      const mine = post.userId === meRef.current?.id;
+      const followedTopic = !!post.topic && topicsRef.current.some((t) => t.slug === post.topic && t.isFollowing);
+      const inFollowing = mine || followingRef.current.has(post.userId) || followedTopic;
+      const fits = f.mode === 'all' || (f.mode === 'topic' ? post.topic === f.topic : inFollowing);
+      if (fits) setPosts((list) => (list.some((p) => p.id === post.id) ? list : [post, ...list]));
+      if (!mine && inFollowing && tabRef.current !== 'updates') setNewPosts((n) => n + 1);
+    };
+    const onTopicsChanged = () => {
+      if (tabRef.current === 'updates') request<Ack & { topics: Topic[] }>(socket, 'topics:list', {}).then((t) => t.ok && setTopics(t.topics)).catch(() => {});
     };
     const onPostDeleted = ({ postId }: { postId: string }) => setPosts((list) => list.filter((p) => p.id !== postId));
-    const onCounts = (counts: { followers: number; following: number }) => setMe((m) => (m ? { ...m, ...counts } : m));
+    const onCounts = (counts: { followers: number; following: number }) => {
+      setMe((m) => (m ? { ...m, ...counts } : m));
+      if (meRef.current) loadFollowers(meRef.current.id);
+    };
     const onFollowNew = ({ user }: { user: PublicProfile }) => {
       setUpdated((u) => ({ ...u, [user.id]: { ...u[user.id], followsYou: true } }));
       showDesktopNotification('New follower', `${user.name} started following you`);
@@ -208,6 +255,7 @@ export default function MainApp({
     socket.on('presence', onPresence);
     socket.on('post:new', onPostNew);
     socket.on('post:deleted', onPostDeleted);
+    socket.on('topics:changed', onTopicsChanged);
     socket.on('me:counts', onCounts);
     socket.on('follow:new', onFollowNew);
     socket.on('settings', onSettings);
@@ -235,6 +283,7 @@ export default function MainApp({
       socket.off('presence', onPresence);
       socket.off('post:new', onPostNew);
       socket.off('post:deleted', onPostDeleted);
+      socket.off('topics:changed', onTopicsChanged);
       socket.off('me:counts', onCounts);
       socket.off('follow:new', onFollowNew);
       socket.off('settings', onSettings);
@@ -244,11 +293,11 @@ export default function MainApp({
       socket.off('message:new', onSupportMessage);
       document.removeEventListener('visibilitychange', onVisible);
     };
-  }, [socket, token, openDm, loadFeed, markSupportRead, onSessionExpired]);
+  }, [socket, token, openDm, loadFeed, loadFollowers, markSupportRead, onSessionExpired]);
 
   useEffect(() => {
     if (tab === 'updates') loadFeed();
-  }, [tab, loadFeed]);
+  }, [tab, feed, loadFeed]);
 
   useEffect(() => {
     if ('Notification' in window && Notification.permission === 'default') Notification.requestPermission().catch(() => {});
@@ -263,6 +312,7 @@ export default function MainApp({
     }).catch(() => null);
     if (!res?.ok) return null;
     setMe((m) => (m ? { ...m, ...res.me } : m));
+    setFollowingIds((ids) => (res.user.isFollowing ? [...new Set([...ids, u.id])] : ids.filter((x) => x !== u.id)));
     setUpdated((x) => ({ ...x, [u.id]: { ...x[u.id], isFollowing: res.user.isFollowing, followers: res.user.followers } }));
     setChats((c) => (c[u.id] ? { ...c, [u.id]: { ...c[u.id], user: res.user } } : c));
     setDmUser((d) => (d && d.id === u.id ? res.user : d));
@@ -388,8 +438,8 @@ export default function MainApp({
 
         {tab === 'chats' && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="px-3 py-2">
-              <label className="flex items-center gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3">
+            <div className="px-3 py-2 flex items-center gap-2">
+              <label className="flex-1 flex items-center gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3">
                 <Search size={16} className="text-zinc-400" />
                 <input
                   value={chatFilter}
@@ -399,8 +449,38 @@ export default function MainApp({
                   aria-label="Search chats"
                 />
               </label>
+              <button
+                onClick={() => setView({ kind: 'contacts' })}
+                className="p-2 rounded-xl text-accent hover:bg-accent/10 cursor-pointer"
+                title="New chat"
+                aria-label="New chat"
+              >
+                <MessageSquarePlus size={22} />
+              </button>
             </div>
             <div className="flex-1 overflow-y-auto">
+              {followers.length > 0 && !chatFilter && (
+                <div className="pb-2 border-b border-zinc-100 dark:border-zinc-800">
+                  <div className="px-4 pt-1 pb-2 text-xs font-medium text-zinc-500 uppercase tracking-wide">
+                    Your followers · {followers.length}
+                  </div>
+                  <div className="flex gap-3 overflow-x-auto px-4 [scrollbar-width:none]">
+                    {followers.map((f) => (
+                      <button
+                        key={f.id}
+                        onClick={() => openDm(f.id)}
+                        className="w-16 shrink-0 flex flex-col items-center gap-1 cursor-pointer group"
+                        title={`Chat with ${f.name}`}
+                      >
+                        <Avatar name={f.name} size="lg" online={updated[f.id]?.online ?? f.online} />
+                        <span className="text-xs text-zinc-600 dark:text-zinc-300 truncate w-full text-center group-hover:text-accent">
+                          {f.name.split(' ')[0]}
+                        </span>
+                      </button>
+                    ))}
+                  </div>
+                </div>
+              )}
               {chatList.map((c) => (
                 <ChatListItem
                   key={c.id}
@@ -432,7 +512,7 @@ export default function MainApp({
               )}
               {chatList.length === 0 && !chatFilter && (
                 <SectionNote>
-                  Find friends by name, number or email and start chatting.
+                  {followers.length > 0 ? 'Tap one of your followers above to start chatting, or find more people.' : 'Find friends by name, number or email and start chatting.'}
                   <button onClick={() => setTab('people')} className="block mx-auto mt-3 text-accent font-medium hover:underline cursor-pointer">
                     Find people
                   </button>
@@ -453,9 +533,16 @@ export default function MainApp({
               setPosts((list) => (list.some((x) => x.id === p.id) ? list : [p, ...list]));
               setFeedVersion((v) => v + 1);
             }}
+            topics={topics}
+            feed={feed}
+            onFeedChange={(f) => {
+              setPosts([]);
+              setFeed(f);
+            }}
+            onTopicsChange={setTopics}
             onDelete={deletePost}
             onOpenProfile={openProfile}
-            onFindPeople={() => setTab('people')}
+            onOpenPost={(p) => setView({ kind: 'post', post: p })}
           />
         )}
 
@@ -466,7 +553,7 @@ export default function MainApp({
       <section className={`${view ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col`}>
         {!view && (
           <EmptyPane title={`Welcome, ${me.name.split(' ')[0]}`}>
-            Pick a chat, or find people in the People tab. Share photos, videos, voice notes and documents, follow people and post status updates.
+            Pick a chat, or tap New chat to message one of your followers. Share what's happening in Updates, and follow people and topics.
           </EmptyPane>
         )}
 
@@ -541,8 +628,37 @@ export default function MainApp({
                 ) : null
               }
             />
-            <Composer resetKey="support" onSend={sendSupport} onTyping={(t) => socket.emit('typing', { isTyping: t })} disabled={!connected} placeholder="Type a message" />
+            <Composer resetKey="support" onSend={sendSupport} onUpload={upload} onTyping={(t) => socket.emit('typing', { isTyping: t })} disabled={!connected} placeholder="Type a message" />
           </>
+        )}
+
+        {view?.kind === 'post' && (
+          <ArticleView
+            post={view.post}
+            me={me}
+            onBack={() => setView(null)}
+            onOpenProfile={openProfile}
+            onMessage={(id) => openDm(id)}
+            onOpenTopic={(slug) => {
+              setTab('updates');
+              setPosts([]);
+              setFeed({ mode: 'topic', topic: slug });
+              setView(null);
+            }}
+          />
+        )}
+
+        {view?.kind === 'contacts' && (
+          <ContactsView
+            socket={socket}
+            me={me}
+            onBack={() => setView(null)}
+            onMessage={(id) => openDm(id)}
+            onFindPeople={() => {
+              setTab('people');
+              setView(null);
+            }}
+          />
         )}
 
         {view?.kind === 'profile' && (

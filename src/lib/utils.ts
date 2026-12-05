@@ -98,8 +98,10 @@ export function showDesktopNotification(title: string, body: string, onClick?: (
   }
 }
 
-export function previewText(m: { text: string; image?: string; audio?: string }) {
-  return m.text || (m.image ? '📷 Photo' : m.audio ? '🎙️ Voice note' : '');
+export function previewText(m: { text: string; image?: string; audio?: string; attachment?: { kind: string; name: string } }) {
+  const a = m.attachment;
+  const fromAttachment = a ? (a.kind === 'image' ? '📷 Photo' : a.kind === 'audio' ? '🎙️ Voice note' : a.kind === 'video' ? '🎬 Video' : `📄 ${a.name}`) : '';
+  return m.text || (m.image ? '📷 Photo' : m.audio ? '🎙️ Voice note' : fromAttachment);
 }
 
 export function formatLastSeen(ts: number) {

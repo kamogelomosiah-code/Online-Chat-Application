@@ -93,7 +93,20 @@ export interface Post {
   id: string;
   userId: string;
   authorName: string;
+  title?: string;
+  topic?: string;
+  topicName?: string;
   text: string;
   attachment?: Attachment;
   createdAt: number;
 }
+
+export interface Topic {
+  slug: string;
+  name: string;
+  posts: number;
+  followers: number;
+  isFollowing: boolean;
+}
+
+export type FeedMode = { mode: 'following' } | { mode: 'all' } | { mode: 'topic'; topic: string };

@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Persister } from "./persist";
+import { Persister, loadSafely } from "./persist";
 import { Channel } from "./notify";
 
 export interface User {
@@ -27,6 +27,8 @@ interface PendingCode {
   attempts: number;
   lastSentAt: number;
   sends: number[];
+  /** The code was sent and is checked by MasterAPI's one-time codes service. */
+  external?: boolean;
 }
 
 export const CODE_TTL_MS = 10 * 60_000;
@@ -81,16 +83,14 @@ export class AuthStore {
   private pending = new Map<string, PendingCode>();
   private saving: Promise<void> | null = null;
   private dirty = false;
+  private canSave = true;
 
   constructor(private persister: Persister<AuthShape>) {}
 
   async init() {
-    try {
-      const raw = await this.persister.load();
-      if (raw) this.data = { users: raw.users || {}, sessions: raw.sessions || {} };
-    } catch (err) {
-      console.error("[auth] Could not load accounts, starting empty:", err);
-    }
+    const { data: raw, canSave } = await loadSafely(this.persister, "accounts");
+    this.canSave = canSave;
+    if (raw) this.data = { users: raw.users || {}, sessions: raw.sessions || {} };
     for (const u of Object.values(this.data.users)) {
       if (u.email) this.byContact.set(u.email, u.id);
       if (u.phone) this.byContact.set(u.phone, u.id);
@@ -108,6 +108,7 @@ export class AuthStore {
 
   /** Coalesces writes: at most one save in flight, plus one queued. */
   private save() {
+    if (!this.canSave) return;
     this.dirty = true;
     if (this.saving) return;
     this.saving = (async () => {
@@ -157,6 +158,25 @@ export class AuthStore {
     }
   }
 
+  /** The code for this contact is MasterAPI's (sent and checked there). */
+  markExternal(contact: Contact) {
+    const p = this.pending.get(contact.value);
+    if (p) p.external = true;
+  }
+
+  isExternal(contact: Contact) {
+    const p = this.pending.get(contact.value);
+    return !!p && !!p.external && p.expires > Date.now();
+  }
+
+  /** Counts a try on an external code; false once the tries are used up. */
+  noteExternalTry(contact: Contact) {
+    const p = this.pending.get(contact.value);
+    if (!p) return false;
+    p.attempts += 1;
+    return p.attempts <= MAX_VERIFY_ATTEMPTS;
+  }
+
   verifyCode(contact: Contact, code: unknown): { ok: true; user: User; token: string; isNew: boolean } | { ok: false; error: string } {
     const p = this.pending.get(contact.value);
     const typed = typeof code === "string" ? code.replace(/\D/g, "") : "";
@@ -169,11 +189,18 @@ export class AuthStore {
       const left = MAX_VERIFY_ATTEMPTS - p.attempts;
       return { ok: false, error: left > 0 ? `That code is not right. ${left} ${left === 1 ? "try" : "tries"} left.` : "Too many wrong tries. Ask for a new code." };
     }
-    // Keep the send history (for the hourly limit) but make the code unusable,
-    // and let the person ask for a fresh one right away next time.
-    p.expires = 0;
-    p.lastSentAt = 0;
+    return this.completeVerification(contact);
+  }
 
+  /** The person proved they own this email/number: find or create the account and sign in. */
+  completeVerification(contact: Contact) {
+    const p = this.pending.get(contact.value);
+    if (p) {
+      // Keep the send history (for the hourly limit) but make the code unusable,
+      // and let the person ask for a fresh one right away next time.
+      p.expires = 0;
+      p.lastSentAt = 0;
+    }
     const now = Date.now();
     let user = this.findByContact(contact.value);
     const isNew = !user || !user.name;
@@ -190,7 +217,7 @@ export class AuthStore {
     }
     user.lastSignInAt = now;
     const token = this.createSession(user.id);
-    return { ok: true, user, token, isNew };
+    return { ok: true as const, user, token, isNew };
   }
 
   // ---- Users and sessions --------------------------------------------
