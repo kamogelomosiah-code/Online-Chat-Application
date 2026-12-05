@@ -15,6 +15,10 @@ export interface Settings {
   welcomeMessage: string;
   ownerOnline: boolean;
   ownerLastSeenAt: number;
+  /** True until the owner has created a password on /admin. */
+  needsSetup?: boolean;
+  /** True when the password comes from OWNER_PASSWORD on the host. */
+  passwordFromHost?: boolean;
 }
 
 export interface ConversationSummary {

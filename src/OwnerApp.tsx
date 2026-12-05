@@ -149,9 +149,9 @@ export default function OwnerApp() {
     document.title = totalUnread > 0 ? `(${totalUnread}) Inbox` : 'Inbox';
   }, [totalUnread]);
 
-  const login = async (password: string) => {
+  const login = async (password: string, create: boolean) => {
     if (!socket) throw new Error('Not connected yet.');
-    const res = await request<AuthResponse>(socket, 'owner:login', { password });
+    const res = await request<AuthResponse>(socket, create ? 'owner:setup' : 'owner:login', { password });
     if (!res.ok) throw new Error(res.error || 'Sign in failed.');
     applyAuth(res);
     if ('Notification' in window && Notification.permission === 'default') {
@@ -191,7 +191,15 @@ export default function OwnerApp() {
   };
 
   if (!authed) {
-    return <LoginScreen onLogin={login} checking={checking || !connected} theme={theme} toggleTheme={toggleTheme} />;
+    return (
+      <LoginScreen
+        onLogin={login}
+        checking={checking || !connected || !settings}
+        needsSetup={!!settings?.needsSetup}
+        theme={theme}
+        toggleTheme={toggleTheme}
+      />
+    );
   }
 
   const selected = selectedId ? conversations[selectedId] : null;
@@ -339,6 +347,11 @@ export default function OwnerApp() {
               if ('Notification' in window) Notification.requestPermission().then(setNotifPermission).catch(() => {});
             }}
             onLogout={logout}
+            onChangePassword={async (current, next) => {
+              const res = await request<AuthResponse>(socket, 'owner:change-password', { current, next });
+              if (!res.ok) throw new Error(res.error || 'Could not change the password.');
+              applyAuth(res);
+            }}
           />
         )}
       </AnimatePresence>
@@ -367,34 +380,45 @@ function CopyLinkButton({ className = '' }: { className?: string }) {
 function LoginScreen({
   onLogin,
   checking,
+  needsSetup,
   theme,
   toggleTheme,
 }: {
-  onLogin: (password: string) => Promise<void>;
+  onLogin: (password: string, create: boolean) => Promise<void>;
   checking: boolean;
+  needsSetup: boolean;
   theme: 'light' | 'dark';
   toggleTheme: () => void;
 }) {
   const [password, setPassword] = useState('');
+  const [confirm, setConfirm] = useState('');
+  const [show, setShow] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
 
   useEffect(() => {
-    document.title = 'Sign in · Inbox';
-  }, []);
+    document.title = needsSetup ? 'Create your password · Inbox' : 'Sign in · Inbox';
+  }, [needsSetup]);
 
   const submit = async (e: FormEvent) => {
     e.preventDefault();
-    setBusy(true);
     setError(null);
+    if (needsSetup) {
+      if (password.length < 8) return setError('Use at least 8 characters.');
+      if (password !== confirm) return setError("The two passwords don't match.");
+    }
+    setBusy(true);
     try {
-      await onLogin(password);
+      await onLogin(password, needsSetup);
     } catch (err) {
       setError((err as Error).message);
     } finally {
       setBusy(false);
     }
   };
+
+  const field =
+    'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400';
 
   return (
     <div className="min-h-[100dvh] flex items-center justify-center p-6 bg-gradient-to-br from-indigo-50 via-white to-sky-50 dark:from-zinc-950 dark:via-zinc-950 dark:to-indigo-950/40 text-zinc-900 dark:text-zinc-100">
@@ -410,24 +434,49 @@ function LoginScreen({
         <div className="w-12 h-12 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-5">
           <Lock size={22} />
         </div>
-        <h1 className="text-xl font-semibold tracking-tight mb-1">Owner inbox</h1>
-        <p className="text-sm text-zinc-500 mb-6">Sign in to see and answer messages from your visitors.</p>
-        <input
-          type="password"
-          value={password}
-          onChange={(e) => setPassword(e.target.value)}
-          placeholder="Password"
-          autoFocus
-          autoComplete="current-password"
-          className="w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400"
-        />
+        <h1 className="text-xl font-semibold tracking-tight mb-1">{needsSetup ? 'Create your password' : 'Owner sign in'}</h1>
+        <p className="text-sm text-zinc-500 mb-6">
+          {needsSetup
+            ? "Welcome! Choose the password you'll use to open your inbox. You only do this once."
+            : 'Sign in to see and answer messages from your visitors.'}
+        </p>
+        <div className="space-y-3">
+          <div className="relative">
+            <input
+              type={show ? 'text' : 'password'}
+              value={password}
+              onChange={(e) => setPassword(e.target.value)}
+              placeholder={needsSetup ? 'New password (8+ characters)' : 'Password'}
+              autoFocus
+              autoComplete={needsSetup ? 'new-password' : 'current-password'}
+              className={`${field} pr-16`}
+            />
+            <button
+              type="button"
+              onClick={() => setShow(!show)}
+              className="absolute right-3 top-1/2 -translate-y-1/2 text-xs font-medium text-zinc-500 hover:text-accent px-2 py-1 cursor-pointer"
+            >
+              {show ? 'Hide' : 'Show'}
+            </button>
+          </div>
+          {needsSetup && (
+            <input
+              type={show ? 'text' : 'password'}
+              value={confirm}
+              onChange={(e) => setConfirm(e.target.value)}
+              placeholder="Type it again"
+              autoComplete="new-password"
+              className={field}
+            />
+          )}
+        </div>
         {error && <p className="text-sm text-rose-500 mt-2">{error}</p>}
         <button
           type="submit"
           disabled={!password || busy || checking}
           className="w-full mt-4 rounded-2xl bg-accent hover:bg-accent-hover text-white font-medium py-3 transition disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer"
         >
-          {checking ? 'Connecting…' : busy ? 'Signing in…' : 'Sign in'}
+          {checking ? 'Connecting…' : busy ? 'One moment…' : needsSetup ? 'Create password and open inbox' : 'Sign in'}
         </button>
         <a href="/" className="block text-center text-sm text-zinc-500 hover:text-accent mt-5">
           ← Back to the chat page
@@ -446,6 +495,7 @@ function SettingsDialog({
   notifPermission,
   onEnableNotifications,
   onLogout,
+  onChangePassword,
 }: {
   settings: Settings;
   onClose: () => void;
@@ -455,6 +505,7 @@ function SettingsDialog({
   notifPermission: NotificationPermission;
   onEnableNotifications: () => void;
   onLogout: () => void;
+  onChangePassword: (current: string, next: string) => Promise<void>;
 }) {
   const [ownerName, setOwnerName] = useState(settings.ownerName);
   const [welcome, setWelcome] = useState(settings.welcomeMessage);
@@ -518,12 +569,54 @@ function SettingsDialog({
           </div>
         </div>
 
+        {!settings.passwordFromHost && <ChangePassword onChange={onChangePassword} fieldClass={field} />}
+
         <div className="mt-4 pt-4 border-t border-zinc-200 dark:border-zinc-800">
           <button onClick={onLogout} className="w-full flex items-center justify-center gap-2 rounded-xl text-rose-500 hover:bg-rose-50 dark:hover:bg-rose-500/10 py-2.5 text-sm font-medium transition-colors cursor-pointer">
             <LogOut size={16} /> Sign out
           </button>
         </div>
       </motion.div>
+    </div>
+  );
+}
+
+function ChangePassword({ onChange, fieldClass }: { onChange: (current: string, next: string) => Promise<void>; fieldClass: string }) {
+  const [open, setOpen] = useState(false);
+  const [current, setCurrent] = useState('');
+  const [next, setNext] = useState('');
+  const [msg, setMsg] = useState<{ ok: boolean; text: string } | null>(null);
+
+  return (
+    <div className="mt-4 pt-4 border-t border-zinc-200 dark:border-zinc-800">
+      {!open ? (
+        <button onClick={() => setOpen(true)} className="w-full flex items-center gap-2.5 px-3 py-2.5 rounded-xl text-sm hover:bg-zinc-100 dark:hover:bg-zinc-800 transition-colors cursor-pointer">
+          <Lock size={16} /> Change password
+        </button>
+      ) : (
+        <form
+          className="space-y-2"
+          onSubmit={async (e) => {
+            e.preventDefault();
+            setMsg(null);
+            try {
+              await onChange(current, next);
+              setMsg({ ok: true, text: 'Password changed. Other devices are signed out.' });
+              setCurrent('');
+              setNext('');
+            } catch (err) {
+              setMsg({ ok: false, text: (err as Error).message });
+            }
+          }}
+        >
+          <input className={fieldClass} type="password" placeholder="Current password" value={current} onChange={(e) => setCurrent(e.target.value)} autoComplete="current-password" />
+          <input className={fieldClass} type="password" placeholder="New password (8+ characters)" value={next} onChange={(e) => setNext(e.target.value)} autoComplete="new-password" />
+          {msg && <p className={`text-xs ${msg.ok ? 'text-emerald-600' : 'text-rose-500'}`}>{msg.text}</p>}
+          <button type="submit" disabled={!current || next.length < 8} className="rounded-xl bg-accent hover:bg-accent-hover text-white text-sm font-medium px-4 py-2 transition disabled:opacity-50 cursor-pointer">
+            Change password
+          </button>
+        </form>
+      )}
     </div>
   );
 }

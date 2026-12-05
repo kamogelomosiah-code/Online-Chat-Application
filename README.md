@@ -5,7 +5,7 @@ A real-time chat for your website: visitors start a conversation, and you answer
 ## How it works
 
 - **Visitors** open the site (`/`), enter their name (email is optional) and chat with you live. Their conversation is remembered on their device, so they can come back to it later.
-- **You** open `/admin`, sign in with your owner password, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
+- **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
 - Conversations are saved to `data/chat-store.json` (or `CHAT_DATA_FILE`), so they survive a restart.
@@ -14,7 +14,7 @@ A real-time chat for your website: visitors start a conversation, and you answer
 
 | Variable | What it does |
 | --- | --- |
-| `OWNER_PASSWORD` | Password for `/admin`. If unset, a temporary one is printed in the server log at startup. |
+| `OWNER_PASSWORD` | Optional. If set, this is the password for `/admin`. If not, you create a password the first time you open `/admin`, and can change it later in Settings. |
 | `OWNER_NAME` | Name visitors see. You can change it later in the inbox settings. |
 | `WELCOME_MESSAGE` | First message visitors see. Also editable in the inbox settings. |
 | `CHAT_DATA_FILE` | Where conversations are stored. Defaults to `data/chat-store.json`. |

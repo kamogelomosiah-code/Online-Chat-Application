@@ -37,6 +37,7 @@ interface StoreShape {
   conversations: Record<string, Conversation>;
   ownerTokenHashes: string[];
   ownerLastSeenAt?: number;
+  ownerPasswordHash?: string;
 }
 
 const MAX_MESSAGES_PER_CONVERSATION = 500;
@@ -68,6 +69,7 @@ export class ChatStore {
           conversations: raw.conversations || {},
           ownerTokenHashes: raw.ownerTokenHashes || [],
           ownerLastSeenAt: raw.ownerLastSeenAt,
+          ownerPasswordHash: raw.ownerPasswordHash,
         };
       }
     } catch (err) {
@@ -107,6 +109,30 @@ export class ChatStore {
   touchOwnerLastSeen() {
     this.data.ownerLastSeenAt = Date.now();
     this.save();
+  }
+
+  // ---- Owner password (used when OWNER_PASSWORD is not set) ----------
+
+  hasOwnerPassword() {
+    return !!this.data.ownerPasswordHash;
+  }
+
+  setOwnerPassword(password: string) {
+    const salt = crypto.randomBytes(16).toString("hex");
+    const hash = crypto.scryptSync(password, salt, 64).toString("hex");
+    this.data.ownerPasswordHash = `scrypt:${salt}:${hash}`;
+    // A new password signs out every other device.
+    this.data.ownerTokenHashes = [];
+    this.save();
+  }
+
+  verifyOwnerPassword(password: string) {
+    const stored = this.data.ownerPasswordHash;
+    if (!stored) return false;
+    const [, salt, hash] = stored.split(":");
+    const expected = Buffer.from(hash, "hex");
+    const actual = crypto.scryptSync(password, salt, expected.length);
+    return crypto.timingSafeEqual(expected, actual);
   }
 
   // ---- Owner sessions -------------------------------------------------
