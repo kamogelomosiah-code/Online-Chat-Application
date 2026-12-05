@@ -67,13 +67,19 @@ export function PostCard({
   mine,
   onOpenAuthor,
   onDelete,
+  onOpen,
+  onOpenTopic,
 }: {
   post: Post;
   mine: boolean;
   onOpenAuthor: () => void;
   onDelete?: () => void;
+  /** Open the full post (article view). */
+  onOpen?: () => void;
+  onOpenTopic?: () => void;
 }) {
   const a = post.attachment;
+  const long = post.text.length > 280 || post.text.split('\n').length > 5;
   return (
     <article className="max-w-2xl mx-auto w-full bg-white dark:bg-zinc-900 border-b border-zinc-100 dark:border-zinc-800 px-4 py-3">
       <header className="flex items-center gap-3 mb-2">
@@ -84,7 +90,17 @@ export function PostCard({
           <button onClick={onOpenAuthor} className="font-medium hover:underline cursor-pointer truncate block max-w-full text-left">
             {post.authorName}
           </button>
-          <div className="text-xs text-zinc-500">{formatRelative(post.createdAt)}</div>
+          <div className="text-xs text-zinc-500 flex items-center gap-1.5">
+            {formatRelative(post.createdAt)}
+            {post.topicName && (
+              <>
+                <span>·</span>
+                <button onClick={onOpenTopic} className="text-accent font-medium hover:underline cursor-pointer">
+                  # {post.topicName}
+                </button>
+              </>
+            )}
+          </div>
         </div>
         {mine && onDelete && (
           <button
@@ -97,13 +113,13 @@ export function PostCard({
           </button>
         )}
       </header>
-      {post.text && <p className="whitespace-pre-wrap break-words text-[15px] leading-relaxed">{post.text}</p>}
-      {a?.kind === 'image' && (
-        <a href={fileUrl(a.url)} target="_blank" rel="noreferrer" className="block mt-2">
-          <img src={fileUrl(a.url)} alt={a.name} className="rounded-xl max-h-[420px] w-full object-cover" />
-        </a>
-      )}
-      {a?.kind === 'video' && <video src={fileUrl(a.url)} controls playsInline className="mt-2 rounded-xl max-h-[420px] w-full bg-black" />}
+      <div role={onOpen ? 'button' : undefined} tabIndex={onOpen ? 0 : undefined} onClick={onOpen} className={onOpen ? 'cursor-pointer' : ''}>
+        {post.title && <h3 className="text-[17px] font-semibold leading-snug mb-1">{post.title}</h3>}
+        {a?.kind === 'image' && <img src={fileUrl(a.url)} alt={a.name} className="my-2 rounded-xl max-h-[420px] w-full object-cover" />}
+        {a?.kind === 'video' && <video src={fileUrl(a.url)} controls playsInline className="my-2 rounded-xl max-h-[420px] w-full bg-black" onClick={(e) => e.stopPropagation()} />}
+        {post.text && <p className={`whitespace-pre-wrap break-words text-[15px] leading-relaxed ${onOpen && long ? 'line-clamp-5' : ''}`}>{post.text}</p>}
+        {onOpen && long && <span className="text-sm text-accent font-medium">Read more</span>}
+      </div>
     </article>
   );
 }

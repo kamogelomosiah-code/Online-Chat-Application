@@ -8,7 +8,7 @@ import { ChatStore, Conversation } from "./server/store";
 import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
 import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode } from "./server/notify";
-import { SocialStore, DirectChat, Attachment } from "./server/social";
+import { SocialStore, DirectChat, Attachment, Post as SocialPost } from "./server/social";
 import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
 const PORT = Number(process.env.PORT) || 3000;
@@ -19,7 +19,8 @@ const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), "data", 
 // MasterAPI accepts files up to 10 MB by default.
 const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || (process.env.MASTERAPI_URL && process.env.MASTERAPI_KEY ? 10 : 16);
 const MAX_ABOUT = 140;
-const MAX_POST = 1000;
+const MAX_POST = 5000;
+const MAX_TITLE = 120;
 // Test ("dummy") mode: while no email/SMS service is set up, the sign-up code is
 // shown on screen. Set SHOW_CODES_ON_SCREEN=false to only write it to the log.
 const SHOW_CODES_ON_SCREEN = process.env.SHOW_CODES_ON_SCREEN !== "false";
@@ -236,9 +237,10 @@ async function startServer() {
 
 
 
-  function postView(post: { id: string; userId: string; text: string; attachment?: Attachment; createdAt: number }) {
+  function postView(post: SocialPost) {
     const author = auth.getUser(post.userId);
-    return { ...post, authorName: author?.name || "Deleted account" };
+    const topic = post.topic ? social.getTopic(post.topic) : undefined;
+    return { ...post, authorName: author?.name || "Deleted account", topicName: topic?.name };
   }
 
   function broadcastPresence(userId: string) {
@@ -498,6 +500,7 @@ async function startServer() {
       ack({
         ok: true,
         me: { ...profileFor(user, user.id), email: user.email, phone: user.phone },
+        followingIds: social.followingOf(user.id),
         chats: social.chatsFor(user.id).map((c) => chatSummary(c, user.id)),
         settings: publicSettings(),
       });
@@ -596,13 +599,39 @@ async function startServer() {
       io.to(`user:${data.userId}`).emit("dm:typing", { userId: user.id, isTyping: !!data.isTyping });
     });
 
-    socket.on("feed:get", (_data: unknown, ack?: Function) => {
+    socket.on("feed:get", (data: { mode?: unknown; topic?: unknown }, ack?: Function) => {
       const user = me();
       if (!user || typeof ack !== "function") return;
-      ack({ ok: true, posts: social.feedFor(user.id).map(postView) });
+      const mode = data?.mode === "all" || data?.mode === "topic" ? data.mode : "following";
+      const topic = typeof data?.topic === "string" ? data.topic : undefined;
+      ack({ ok: true, posts: social.feedFor(user.id, mode, topic).map(postView) });
     });
 
-    socket.on("post:create", async (data: { text?: unknown; fileId?: unknown }, ack?: Function) => {
+    socket.on("topics:list", (_data: unknown, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function") return;
+      ack({ ok: true, topics: social.topicsFor(user.id) });
+    });
+
+    socket.on("topic:create", (data: { name?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function") return;
+      const name = cleanText(data?.name, 30).replace(/\s+/g, " ");
+      if (name.length < 2) return ack({ ok: false, error: "Give the topic a name (at least 2 letters)." });
+      const topic = social.createTopic(name, user.id);
+      if (!topic) return ack({ ok: false, error: "Use letters or numbers in the topic name." });
+      io.emit("topics:changed");
+      ack({ ok: true, topic, topics: social.topicsFor(user.id) });
+    });
+
+    socket.on("topic:follow", (data: { slug?: unknown; follow?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function" || typeof data?.slug !== "string" || !social.getTopic(data.slug)) return;
+      social.setTopicFollow(user.id, data.slug, !!data.follow);
+      ack({ ok: true, topics: social.topicsFor(user.id) });
+    });
+
+    socket.on("post:create", async (data: { title?: unknown; text?: unknown; fileId?: unknown; topic?: unknown }, ack?: Function) => {
       const reply = (res: object) => typeof ack === "function" && ack(res);
       const user = me();
       if (!user) return reply({ ok: false, error: "Please sign in again." });
@@ -610,11 +639,13 @@ async function startServer() {
       const text = cleanText(data?.text, MAX_POST);
       const attachment = await attachmentFrom(data?.fileId);
       if (attachment === null) return reply({ ok: false, error: "That file is no longer available." });
-      if (attachment && attachment.kind !== "image" && attachment.kind !== "video")
-        return reply({ ok: false, error: "Status updates can have a photo or a video." });
-      if (!text && !attachment) return reply({ ok: false, error: "Write something or add a photo." });
-      const post = postView(social.addPost(user.id, text, attachment));
-      for (const id of [user.id, ...social.followerIds(user.id)]) io.to(`user:${id}`).emit("post:new", post);
+      if (attachment && attachment.kind !== "image") return reply({ ok: false, error: "Posts can have a photo." });
+      const title = cleanText(data?.title, MAX_TITLE);
+      const topic = typeof data?.topic === "string" && social.getTopic(data.topic) ? data.topic : undefined;
+      if (!text && !title && !attachment) return reply({ ok: false, error: "Write something or add a photo." });
+      const post = postView(social.addPost(user.id, { title, text, topic, attachment }));
+      // Posts are public: every open app decides if it belongs in the feed it shows.
+      io.emit("post:new", post);
       reply({ ok: true, post });
     });
 
