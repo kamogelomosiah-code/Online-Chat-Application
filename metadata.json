@@ -1,6 +1,6 @@
 {
-  "name": "Ephemeral Relay",
-  "description": "Real-time, zero-persistence messaging relay.",
+  "name": "Live Chat",
+  "description": "Visitors start a live chat with the site owner, who answers from a private inbox.",
   "requestFramePermissions": ["microphone"],
   "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
 }
