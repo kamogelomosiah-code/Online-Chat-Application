@@ -1,5 +1,5 @@
 import crypto from "crypto";
-import { Persister } from "./persist";
+import { Persister, loadSafely } from "./persist";
 
 /** A file shared in a chat or post (the bytes live in the FileStore). */
 export interface Attachment {
@@ -58,16 +58,14 @@ export class SocialStore {
   private data: SocialShape = { chats: {}, following: {}, posts: [] };
   private followers = new Map<string, Set<string>>();
   private timer: NodeJS.Timeout | null = null;
+  private canSave = true;
 
   constructor(private persister: Persister<SocialShape>) {}
 
   async init() {
-    try {
-      const raw = await this.persister.load();
-      if (raw) this.data = { chats: raw.chats || {}, following: raw.following || {}, posts: raw.posts || [] };
-    } catch (err) {
-      console.error("[social] Could not load chats and posts, starting empty:", err);
-    }
+    const { data: raw, canSave } = await loadSafely(this.persister, "chats and posts");
+    this.canSave = canSave;
+    if (raw) this.data = { chats: raw.chats || {}, following: raw.following || {}, posts: raw.posts || [] };
     for (const [who, list] of Object.entries(this.data.following)) {
       for (const target of list) this.followersOf(target).add(who);
     }
@@ -75,7 +73,7 @@ export class SocialStore {
   }
 
   private save() {
-    if (this.timer) return;
+    if (!this.canSave || this.timer) return;
     this.timer = setTimeout(async () => {
       this.timer = null;
       try {

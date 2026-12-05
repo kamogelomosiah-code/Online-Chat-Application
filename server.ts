@@ -7,7 +7,7 @@ import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
 import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
-import { describeProviders, sendCode } from "./server/notify";
+import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode } from "./server/notify";
 import { SocialStore, DirectChat, Attachment } from "./server/social";
 import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
@@ -16,7 +16,8 @@ const DATA_FILE = process.env.CHAT_DATA_FILE || path.join(process.cwd(), "data",
 const AUTH_FILE = process.env.AUTH_DATA_FILE || path.join(process.cwd(), "data", "accounts.json");
 const SOCIAL_FILE = process.env.SOCIAL_DATA_FILE || path.join(process.cwd(), "data", "social.json");
 const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), "data", "uploads");
-const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || 16;
+// MasterAPI accepts files up to 10 MB by default.
+const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || (process.env.MASTERAPI_URL && process.env.MASTERAPI_KEY ? 10 : 16);
 const MAX_ABOUT = 140;
 const MAX_POST = 1000;
 // Test ("dummy") mode: while no email/SMS service is set up, the sign-up code is
@@ -32,10 +33,7 @@ const MAX_ATTACHMENT_CHARS = 4_000_000; // ~3 MB file once base64 encoded
 const envPassword = process.env.OWNER_PASSWORD || "";
 const MIN_PASSWORD = 8;
 
-const store = new ChatStore(DATA_FILE, {
-  ownerName: process.env.OWNER_NAME || "Support",
-  welcomeMessage: process.env.WELCOME_MESSAGE || "Hi there! Send a message and I'll reply as soon as I can.",
-});
+let store: ChatStore;
 
 function safeEqual(a: string, b: string) {
   const ha = crypto.createHash("sha256").update(a).digest();
@@ -58,6 +56,10 @@ function isValidId(value: unknown): value is string {
   return typeof value === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value);
 }
 
+function attachmentLabel(a?: Attachment) {
+  if (!a) return "";
+  return a.kind === "image" ? "📷 Photo" : a.kind === "audio" ? "🎙️ Voice note" : a.kind === "video" ? "🎬 Video" : `📄 ${a.name}`;
+}
 function summarize(convo: Conversation, onlineVisitors: Set<string>) {
   const last = convo.messages[convo.messages.length - 1];
   return {
@@ -74,7 +76,7 @@ function summarize(convo: Conversation, onlineVisitors: Set<string>) {
     lastMessage: last
       ? {
           from: last.from,
-          text: last.text || (last.image ? "📷 Photo" : last.audio ? "🎙️ Voice note" : ""),
+          text: last.text || (last.image ? "📷 Photo" : last.audio ? "🎙️ Voice note" : attachmentLabel(last.attachment)),
           timestamp: last.timestamp,
         }
       : null,
@@ -98,15 +100,19 @@ function publicUser(user: User) {
 }
 
 async function startServer() {
+  store = await new ChatStore(await makePersister("support", DATA_FILE), {
+    ownerName: process.env.OWNER_NAME || "Support",
+    welcomeMessage: process.env.WELCOME_MESSAGE || "Hi there! Send a message and I'll reply as soon as I can.",
+  }).init();
   const auth = await new AuthStore(await makePersister("auth", AUTH_FILE)).init();
-  console.log(`[signup] ${auth.userCount} account(s) loaded from ${auth.storage === "mongodb" ? "MongoDB" : AUTH_FILE}.`);
+  console.log(`[signup] ${auth.userCount} account(s) loaded from ${auth.storage === "masterapi" ? "MasterAPI" : auth.storage === "mongodb" ? "MongoDB" : AUTH_FILE}.`);
   const providers = describeProviders();
   console.log(`[signup] Codes by email: ${providers.email}. Codes by SMS: ${providers.sms}.`);
-  if (auth.storage === "file") console.log("[signup] Tip: set MONGODB_URI so accounts survive restarts on hosts with a temporary disk.");
+  if (auth.storage === "file") console.log("[store] Tip: set MASTERAPI_URL + MASTERAPI_KEY (or MONGODB_URI) so data survives restarts on hosts with a temporary disk.");
 
   const social = await new SocialStore(await makePersister("social", SOCIAL_FILE)).init();
   const files = await makeFileStore(UPLOADS_DIR);
-  console.log(`[files] Shared files: ${files.kind === "mongodb" ? "MongoDB" : UPLOADS_DIR}. Max ${MAX_FILE_MB} MB each.`);
+  console.log(`[files] Shared files: ${files.kind === "masterapi" ? "MasterAPI" : files.kind === "mongodb" ? "MongoDB" : UPLOADS_DIR}. Max ${MAX_FILE_MB} MB each.`);
 
   const app = express();
   const httpServer = createServer(app);
@@ -130,7 +136,9 @@ async function startServer() {
     express.raw({ type: () => true, limit: `${MAX_FILE_MB}mb` }),
     async (req, res) => {
       const header = req.headers.authorization || "";
-      const user = auth.userForToken(header.replace(/^Bearer\s+/i, ""));
+      const bearer = header.replace(/^Bearer\s+/i, "");
+      // Signed-up users, or the owner (from the /admin inbox).
+      const user = auth.userForToken(bearer) || (store.isOwnerToken(bearer) ? { id: "owner" } : null);
       if (!user) return res.status(401).json({ ok: false, error: "Please sign in again." });
       if (!uploadLimiter(user.id)) return res.status(429).json({ ok: false, error: "Too many files at once. Wait a minute." });
       const data = req.body as Buffer;
@@ -226,10 +234,7 @@ async function startServer() {
     };
   }
 
-  function attachmentLabel(a?: Attachment) {
-    if (!a) return "";
-    return a.kind === "image" ? "📷 Photo" : a.kind === "audio" ? "🎙️ Voice note" : a.kind === "video" ? "🎬 Video" : `📄 ${a.name}`;
-  }
+
 
   function postView(post: { id: string; userId: string; text: string; attachment?: Attachment; createdAt: number }) {
     const author = auth.getUser(post.userId);
@@ -391,7 +396,15 @@ async function startServer() {
         return ack({ ok: false, error: "Too many codes asked from this device. Try again later." });
       }
       try {
-        const delivery = await sendCode(contact.channel, contact.value, issued.code);
+        let delivery: "sent" | "logged";
+        if (contact.channel === "email" && emailProvider() === "masterapi") {
+          const sent = await sendMasterApiCode(contact.value);
+          if (sent) auth.markExternal(contact);
+          else console.log(`[signup] Test mode. Code for ${contact.value}: ${issued.code}`);
+          delivery = sent ? "sent" : "logged";
+        } else {
+          delivery = await sendCode(contact.channel, contact.value, issued.code);
+        }
         ack({
           ok: true,
           channel: contact.channel,
@@ -414,12 +427,26 @@ async function startServer() {
       }
     });
 
-    socket.on("auth:verify", (data: { contact?: unknown; code?: unknown }, ack?: Function) => {
+    socket.on("auth:verify", async (data: { contact?: unknown; code?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       if (!verifyLimiter(ip)) return ack({ ok: false, error: "Too many tries. Wait a few minutes." });
       const contact = parseContact(data?.contact);
       if (!contact) return ack({ ok: false, error: "Start again with your email or number." });
-      const res = auth.verifyCode(contact, data?.code);
+      let res: ReturnType<typeof auth.verifyCode>;
+      if (auth.isExternal(contact)) {
+        // MasterAPI sent this code, so MasterAPI checks it.
+        const code = typeof data?.code === "string" ? data.code.replace(/\D/g, "") : "";
+        if (!auth.noteExternalTry(contact)) return ack({ ok: false, error: "Too many wrong tries. Ask for a new code." });
+        try {
+          const check = await checkMasterApiCode(contact.value, code);
+          res = check.valid ? auth.completeVerification(contact) : { ok: false, error: check.reason === "Wrong code" ? "That code is not right." : check.reason || "That code is not right." };
+        } catch (err) {
+          console.error("[signup] MasterAPI could not check the code:", err);
+          return ack({ ok: false, error: "We couldn't check the code just now. Try again in a moment." });
+        }
+      } else {
+        res = auth.verifyCode(contact, data?.code);
+      }
       if (!res.ok) return ack(res);
       console.log(`[signup] ${res.isNew ? "New account" : "Signed in"}: ${contact.value}`);
       ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
@@ -637,7 +664,7 @@ async function startServer() {
 
     // ---------------- Shared ----------------
 
-    socket.on("message:send", (data: { conversationId?: unknown; text?: unknown; image?: unknown; audio?: unknown }, ack?: Function) => {
+    socket.on("message:send", async (data: { conversationId?: unknown; text?: unknown; image?: unknown; audio?: unknown; fileId?: unknown }, ack?: Function) => {
       const reply = (res: object) => typeof ack === "function" && ack(res);
       if (!messageLimiter(socket.id)) return reply({ ok: false, error: "You're sending messages too quickly." });
 
@@ -648,9 +675,11 @@ async function startServer() {
       const text = cleanText(data?.text, MAX_TEXT);
       const image = cleanAttachment(data?.image, "image");
       const audio = cleanAttachment(data?.audio, "audio");
-      if (!text && !image && !audio) return reply({ ok: false, error: "Empty message." });
+      const attachment = await attachmentFrom(data?.fileId);
+      if (attachment === null) return reply({ ok: false, error: "That file is no longer available." });
+      if (!text && !image && !audio && !attachment) return reply({ ok: false, error: "Empty message." });
 
-      const msg = store.addMessage(conversationId, role === "owner" ? "owner" : "visitor", { text, image, audio });
+      const msg = store.addMessage(conversationId, role === "owner" ? "owner" : "visitor", { text, image, audio, attachment });
       if (!msg) return reply({ ok: false, error: "Conversation not found." });
 
       io.to(`visitor:${conversationId}`).emit("message:new", msg);

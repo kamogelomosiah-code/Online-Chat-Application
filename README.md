@@ -12,12 +12,24 @@ A real-time messenger: people sign up with their phone number or email (we send 
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
 - Conversations are saved to `data/chat-store.json` (or `CHAT_DATA_FILE`), so they survive a restart.
 
+### Using your own backend (MasterAPI)
+
+Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and `MASTERAPI_KEY` (the app key from the MasterAPI console, `mk_live_…`). Then:
+
+- Accounts, chats between users, follows, status posts and the support chats are saved in MasterAPI's key-value store (`chat.auth`, `chat.social`, `chat.support`).
+- Shared photos, videos, voice notes and documents are saved in MasterAPI Files, in the `chat-uploads/` folder (10 MB each, 100 MB per app by default on MasterAPI).
+- Email sign-up codes are sent and checked by MasterAPI's one-time codes, once email (`RESEND_API_KEY`) is set up on MasterAPI. Until then the app stays in test mode.
+- The key stays on this server; the browser never sees it.
+
+In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
+
 ### Sending the sign-up codes (email and SMS)
 
 Without any of the settings below the site runs in **test mode**: the code is shown on the sign-up screen (and written to the server log). That means anyone can sign up with any number, so set up a real service before launching, or set `SHOW_CODES_ON_SCREEN=false` to only log the code.
 
 | Service | What to set | Good for |
 | --- | --- | --- |
+| MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (email set up on MasterAPI) | Email codes through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
 | Resend | `RESEND_API_KEY`, `EMAIL_FROM` | Email from your own domain |
 | SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
@@ -85,7 +97,8 @@ React · TypeScript · Vite · Express · Socket.IO
 - `server/store.ts` — saves conversations, settings and owner sessions to a JSON file
 - `server/auth.ts` — accounts, one-time codes and sign-in sessions
 - `server/notify.ts` — sends codes by email (Gmail/SMTP, Resend) or SMS (SMSPortal, Twilio)
-- `server/persist.ts` — saves accounts, chats and posts to MongoDB or a JSON file
+- `server/persist.ts` — saves accounts, chats and posts to MasterAPI, MongoDB or a JSON file
+- `server/masterapi.ts` — server-side client for MasterAPI
 - `server/social.ts` — chats between users, follows, status posts
 - `server/files.ts` — shared files, in MongoDB (GridFS) or on disk
 - `index.html` — frontend entry document

@@ -164,7 +164,7 @@ export default function MainApp({
       if (fromOther) {
         setTyping((t) => ({ ...t, [otherId]: false }));
         if (soundRef.current && (!open || !document.hasFocus())) playChime();
-        showDesktopNotification(chat.user.name, previewText({ text: message.text, image: message.attachment?.kind === 'image' ? 'x' : undefined, audio: message.attachment?.kind === 'audio' ? 'x' : undefined }) || 'New message', () => openDm(otherId));
+        showDesktopNotification(chat.user.name, previewText(message) || 'New message', () => openDm(otherId));
       }
     };
     const onDmRead = ({ userId, at }: { userId: string; at: number }) =>
@@ -541,7 +541,7 @@ export default function MainApp({
                 ) : null
               }
             />
-            <Composer resetKey="support" onSend={sendSupport} onTyping={(t) => socket.emit('typing', { isTyping: t })} disabled={!connected} placeholder="Type a message" />
+            <Composer resetKey="support" onSend={sendSupport} onUpload={upload} onTyping={(t) => socket.emit('typing', { isTyping: t })} disabled={!connected} placeholder="Type a message" />
           </>
         )}
 

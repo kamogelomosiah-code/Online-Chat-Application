@@ -1,6 +1,5 @@
-import fs from "fs";
-import path from "path";
 import crypto from "crypto";
+import { Persister, loadSafely } from "./persist";
 
 export type Sender = "visitor" | "owner";
 
@@ -11,6 +10,7 @@ export interface ChatMessage {
   text: string;
   image?: string;
   audio?: string;
+  attachment?: import("./social").Attachment;
   timestamp: number;
 }
 
@@ -33,7 +33,7 @@ export interface Settings {
   welcomeMessage: string;
 }
 
-interface StoreShape {
+export interface StoreShape {
   settings: Settings;
   conversations: Record<string, Conversation>;
   ownerTokenHashes: string[];
@@ -49,44 +49,44 @@ function hashToken(token: string) {
 }
 
 /**
- * A small JSON-file store. Everything lives in memory and is written to disk
- * shortly after each change, so conversations survive a server restart.
+ * The support chat with the site owner, the owner's settings and sessions.
+ * Everything lives in memory and is saved shortly after each change (to
+ * MasterAPI, MongoDB or a JSON file), so conversations survive a restart.
  */
 export class ChatStore {
   private data: StoreShape;
   private writeTimer: NodeJS.Timeout | null = null;
+  private canSave = true;
 
-  constructor(private file: string, defaults: Settings) {
+  constructor(private persister: Persister<StoreShape>, private defaults: Settings) {
     this.data = {
       settings: { ...defaults },
       conversations: {},
       ownerTokenHashes: [],
     };
-    try {
-      if (fs.existsSync(file)) {
-        const raw = JSON.parse(fs.readFileSync(file, "utf8")) as Partial<StoreShape>;
-        this.data = {
-          settings: { ...defaults, ...(raw.settings || {}) },
-          conversations: raw.conversations || {},
-          ownerTokenHashes: raw.ownerTokenHashes || [],
-          ownerLastSeenAt: raw.ownerLastSeenAt,
-          ownerPasswordHash: raw.ownerPasswordHash,
-        };
-      }
-    } catch (err) {
-      console.error(`Could not read ${file}, starting with an empty store:`, err);
+  }
+
+  async init() {
+    const { data: raw, canSave } = await loadSafely(this.persister, "support chats");
+    this.canSave = canSave;
+    if (raw) {
+      this.data = {
+        settings: { ...this.defaults, ...(raw.settings || {}) },
+        conversations: raw.conversations || {},
+        ownerTokenHashes: raw.ownerTokenHashes || [],
+        ownerLastSeenAt: raw.ownerLastSeenAt,
+        ownerPasswordHash: raw.ownerPasswordHash,
+      };
     }
+    return this;
   }
 
   private save() {
-    if (this.writeTimer) return;
-    this.writeTimer = setTimeout(() => {
+    if (!this.canSave || this.writeTimer) return;
+    this.writeTimer = setTimeout(async () => {
       this.writeTimer = null;
       try {
-        fs.mkdirSync(path.dirname(this.file), { recursive: true });
-        const tmp = `${this.file}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(this.data));
-        fs.renameSync(tmp, this.file);
+        await this.persister.save(this.data);
       } catch (err) {
         console.error("Failed to save chat store:", err);
       }
@@ -187,7 +187,11 @@ export class ChatStore {
     return convo;
   }
 
-  addMessage(conversationId: string, from: Sender, body: { text: string; image?: string; audio?: string }) {
+  addMessage(
+    conversationId: string,
+    from: Sender,
+    body: { text: string; image?: string; audio?: string; attachment?: import("./social").Attachment },
+  ) {
     const convo = this.data.conversations[conversationId];
     if (!convo) return null;
     const msg: ChatMessage = {
@@ -197,6 +201,7 @@ export class ChatStore {
       text: body.text,
       image: body.image,
       audio: body.audio,
+      attachment: body.attachment,
       timestamp: Date.now(),
     };
     convo.messages.push(msg);
