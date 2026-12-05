@@ -28,9 +28,10 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 export type Channel = "email" | "sms";
 
 export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | null {
-  // MasterAPI comes first: when it is linked, it emails the codes (from your Gmail, set up on MasterAPI).
+  // Resend comes first when its key is set on this server. Without EMAIL_FROM it uses
+  // Resend's test sender (onboarding@resend.dev), which only reaches the Resend account's own email.
+  if (env("RESEND_API_KEY")) return "resend";
   if (masterApiConfig() && env("MASTERAPI_EMAIL_CODES") !== "false") return "masterapi";
-  if (env("RESEND_API_KEY") && env("EMAIL_FROM")) return "resend";
   if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
   if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
   return null;
@@ -84,6 +85,9 @@ async function check(res: Response, service: string) {
 
 // ---------------- Email ----------------
 
+/** The email service is set up but can't reach this person yet (e.g. Resend without a verified domain). */
+class EmailNotReadyError extends Error {}
+
 async function sendEmail(to: string, code: string) {
   const subject = `${code} is your ${APP_NAME()} code`;
   const text = codeText(code);
@@ -97,13 +101,17 @@ async function sendEmail(to: string, code: string) {
   if (provider === "masterapi") throw new Error("MasterAPI codes are sent with sendMasterApiCode");
   if (provider === "resend") {
     await check(
-      await fetch("https://api.resend.com/emails", {
+      await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
         method: "POST",
         headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "Content-Type": "application/json" },
-        body: JSON.stringify({ from: env("EMAIL_FROM"), to: [to], subject, text, html }),
+        body: JSON.stringify({ from: env("EMAIL_FROM") || `${APP_NAME()} <onboarding@resend.dev>`, to: [to], subject, text, html }),
       }),
       "Resend",
-    );
+    ).catch((err: Error) => {
+      // Until a domain is verified, Resend only delivers to the account owner's own email.
+      if (/verify a domain|domain is not verified|testing emails/i.test(err.message)) throw new EmailNotReadyError(err.message);
+      throw err;
+    });
     return;
   }
   if (provider === "brevo") {
@@ -199,7 +207,15 @@ export async function sendCode(channel: Channel, to: string, code: string): Prom
     console.log(`[signup] No ${channel === "email" ? "email" : "SMS"} service set up. Code for ${to}: ${code}`);
     return "logged";
   }
-  if (channel === "email") await sendEmail(to, code);
+  if (channel === "email") {
+    try {
+      await sendEmail(to, code);
+    } catch (err) {
+      if (!(err instanceof EmailNotReadyError)) throw err;
+      console.log(`[signup] Resend can't email ${to} yet (verify a domain in Resend). Test mode. Code: ${code}`);
+      return "logged";
+    }
+  }
   else await sendSms(to, code);
   return "sent";
 }

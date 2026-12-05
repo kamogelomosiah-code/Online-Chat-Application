@@ -18,7 +18,7 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 
 - Accounts, chats between users, follows, status posts and the support chats are saved in MasterAPI's key-value store (`chat.auth`, `chat.social`, `chat.support`).
 - Shared photos, videos, voice notes and documents are saved in MasterAPI Files, in the `chat-uploads/` folder (10 MB each, 100 MB per app by default on MasterAPI).
-- Email sign-up codes are sent and checked by MasterAPI's one-time codes, from your own Gmail. On MasterAPI's Render service, set up Gmail with the Gmail script (`GMAIL_SCRIPT_URL` + `GMAIL_SCRIPT_SECRET`, shown in the MasterAPI console under Services → Mail), because Render's free plan blocks Gmail's normal SMTP login. Until email works on MasterAPI the app stays in test mode. When MasterAPI is linked it is used for email codes before any of the services below (set `MASTERAPI_EMAIL_CODES=false` to use those instead).
+- Email sign-up codes are sent and checked by MasterAPI's one-time codes, from your own Gmail. On MasterAPI's Render service, set up Gmail with the Gmail script (`GMAIL_SCRIPT_URL` + `GMAIL_SCRIPT_SECRET`, shown in the MasterAPI console under Services → Mail), because Render's free plan blocks Gmail's normal SMTP login. Until email works on MasterAPI the app stays in test mode. If `RESEND_API_KEY` is set on this server, Resend sends the codes instead.
 - The key stays on this server; the browser never sees it.
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
@@ -30,9 +30,9 @@ Without any of the settings below the site runs in **test mode**: the code is sh
 | Service | What to set | Good for |
 | --- | --- | --- |
 | Brevo | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
-| MasterAPI (used first when linked) | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
+| MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
-| Resend | `RESEND_API_KEY`, `EMAIL_FROM` | Email from your own domain |
+| Resend (used first when set) | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Free 3,000 emails a month. Until a domain is verified, Resend only delivers to your own Resend login email; everyone else gets the code on screen |
 | SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | SMS worldwide |
 
