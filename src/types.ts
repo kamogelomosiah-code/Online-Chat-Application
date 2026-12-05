@@ -1,9 +1,20 @@
 export type Sender = 'visitor' | 'owner';
 
+/** A file shared in a chat or a status post. */
+export interface Attachment {
+  kind: 'image' | 'audio' | 'video' | 'file';
+  url: string;
+  name: string;
+  size: number;
+  type: string;
+}
+
 export interface Message {
   id: string;
   conversationId: string;
-  from: Sender;
+  /** 'visitor' | 'owner' in the support chat, the sender's user id in direct chats. */
+  from: Sender | string;
+  attachment?: Attachment;
   text: string;
   image?: string;
   audio?: string;
@@ -48,4 +59,41 @@ export interface UserProfile {
   name: string;
   email?: string;
   phone?: string;
+}
+
+/** Another person on the platform, as I see them. */
+export interface PublicProfile {
+  id: string;
+  name: string;
+  about: string;
+  online: boolean;
+  lastSeenAt: number;
+  followers: number;
+  following: number;
+  isFollowing: boolean;
+  followsYou: boolean;
+  isMe: boolean;
+}
+
+export interface Me extends PublicProfile {
+  email?: string;
+  phone?: string;
+}
+
+export interface DirectChatSummary {
+  id: string;
+  user: PublicProfile;
+  lastMessageAt: number;
+  otherReadAt: number;
+  unread: number;
+  lastMessage: { from: string; text: string; timestamp: number } | null;
+}
+
+export interface Post {
+  id: string;
+  userId: string;
+  authorName: string;
+  text: string;
+  attachment?: Attachment;
+  createdAt: number;
 }

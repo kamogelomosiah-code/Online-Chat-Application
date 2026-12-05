@@ -8,8 +8,11 @@ export interface User {
   phone?: string;
   /** Empty until the user picks a profile name right after verifying. */
   name: string;
+  /** Short line under the name, like "Hey there! I'm using Chat." */
+  about?: string;
   createdAt: number;
   lastSignInAt: number;
+  lastSeenAt?: number;
 }
 
 interface AuthShape {
@@ -202,11 +205,43 @@ export class AuthStore {
   }
 
   setName(userId: string, name: string) {
+    return this.updateProfile(userId, { name });
+  }
+
+  updateProfile(userId: string, patch: { name?: string; about?: string }) {
     const user = this.data.users[userId];
     if (!user) return null;
-    user.name = name;
+    if (patch.name) user.name = patch.name;
+    if (patch.about !== undefined) user.about = patch.about;
     this.save();
     return user;
+  }
+
+  touchLastSeen(userId: string) {
+    const user = this.data.users[userId];
+    if (!user) return;
+    user.lastSeenAt = Date.now();
+    this.save();
+  }
+
+  /**
+   * Find people on the platform. A full phone number or email finds that exact
+   * account; anything else matches names. With no query, the newest members.
+   */
+  search(query: string, excludeId: string, limit = 30): User[] {
+    const q = query.trim().toLowerCase();
+    const all = Object.values(this.data.users).filter((u) => u.name && u.id !== excludeId);
+    if (!q) return all.sort((a, b) => b.createdAt - a.createdAt).slice(0, limit);
+    const contact = parseContact(query);
+    if (contact) {
+      const exact = this.findByContact(contact.value);
+      if (exact && exact.name && exact.id !== excludeId) return [exact];
+      if (contact.channel === "email") return [];
+    }
+    return all
+      .filter((u) => u.name.toLowerCase().includes(q))
+      .sort((a, b) => Number(b.name.toLowerCase().startsWith(q)) - Number(a.name.toLowerCase().startsWith(q)) || a.name.localeCompare(b.name))
+      .slice(0, limit);
   }
 
   private createSession(userId: string) {
