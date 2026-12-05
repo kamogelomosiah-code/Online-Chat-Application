@@ -1,13 +1,12 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Mail, MessageCircle, ShieldCheck, Smartphone, UserRound } from 'lucide-react';
+import { ArrowLeft, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
 import { request } from './lib/socket';
 import { Ack, UserProfile } from './types';
 import { Avatar } from './components/Avatar';
 
 type Step = 'contact' | 'code' | 'name';
-type Method = 'phone' | 'email';
 
 interface StartResponse extends Ack {
   channel: 'email' | 'sms';
@@ -50,7 +49,6 @@ export function SignUp({
   onSignedIn: (token: string, user: UserProfile, needsName: boolean) => void;
 }) {
   const [step, setStep] = useState<Step>(pendingToken ? 'name' : 'contact');
-  const [method, setMethod] = useState<Method>('phone');
   const [contact, setContact] = useState('');
   const [sent, setSent] = useState<StartResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -87,7 +85,7 @@ export function SignUp({
           setSent((prev) =>
             prev && prev.destination === contact.trim()
               ? prev
-              : { ok: true, channel: method === 'phone' ? 'sms' : 'email', destination: contact.trim(), delivery: 'sent', resendInMs: res.retryInMs! },
+              : { ok: true, channel: 'email', destination: contact.trim(), delivery: 'sent', resendInMs: res.retryInMs! },
           );
           setError('We sent you a code a moment ago. Enter it below.');
           setStep('code');
@@ -163,60 +161,23 @@ export function SignUp({
               </StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
               <p className="text-zinc-500 mb-6 leading-relaxed">
-                Sign up with your mobile number or email. We'll send you a code to check it's really you.
+                Sign up with your email address. We'll email you a 6-digit code to check it's really you.
               </p>
-
-              <div className="grid grid-cols-2 gap-1 p-1 mb-4 rounded-2xl bg-zinc-100 dark:bg-zinc-800" role="tablist">
-                {(['phone', 'email'] as Method[]).map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    role="tab"
-                    aria-selected={method === m}
-                    onClick={() => {
-                      setMethod(m);
-                      setContact('');
-                      setError(null);
-                    }}
-                    className={`flex items-center justify-center gap-2 rounded-xl py-2 text-sm font-medium transition cursor-pointer ${
-                      method === m ? 'bg-white dark:bg-zinc-700 shadow-sm text-zinc-900 dark:text-white' : 'text-zinc-500'
-                    }`}
-                  >
-                    {m === 'phone' ? <Smartphone size={16} /> : <Mail size={16} />}
-                    {m === 'phone' ? 'Phone' : 'Email'}
-                  </button>
-                ))}
-              </div>
 
               <form onSubmit={sendCode} className="space-y-3">
                 <label className="block">
-                  <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">
-                    {method === 'phone' ? 'Mobile number' : 'Email address'}
-                  </span>
-                  {method === 'phone' ? (
-                    <input
-                      className={field}
-                      type="tel"
-                      inputMode="tel"
-                      autoComplete="tel"
-                      value={contact}
-                      onChange={(e) => setContact(e.target.value)}
-                      placeholder="082 123 4567 or +27 82 123 4567"
-                      maxLength={20}
-                      autoFocus
-                    />
-                  ) : (
-                    <input
-                      className={field}
-                      type="email"
-                      autoComplete="email"
-                      value={contact}
-                      onChange={(e) => setContact(e.target.value)}
-                      placeholder="you@example.com"
-                      maxLength={120}
-                      autoFocus
-                    />
-                  )}
+                  <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
+                  <input
+                    className={field}
+                    type="email"
+                    inputMode="email"
+                    autoComplete="email"
+                    value={contact}
+                    onChange={(e) => setContact(e.target.value)}
+                    placeholder="you@example.com"
+                    maxLength={120}
+                    autoFocus
+                  />
                 </label>
                 {error && <p className="text-sm text-rose-500">{error}</p>}
                 <button type="submit" disabled={!contact.trim() || busy || !connected} className={primaryButton}>
@@ -224,7 +185,7 @@ export function SignUp({
                 </button>
               </form>
               <p className="text-xs text-zinc-400 mt-6 text-center leading-relaxed">
-                Already have an account? Use the same number or email and you'll be signed back in.
+                Already have an account? Use the same email and you'll be signed back in. Each email can have one account.
               </p>
               <a href="/admin" className="block text-xs text-zinc-400 hover:text-accent mt-3 text-center">
                 Are you the owner? Sign in to your inbox
@@ -244,8 +205,9 @@ export function SignUp({
               <p className="text-zinc-500 mb-6 leading-relaxed">
                 {sent.delivery === 'sent' ? (
                   <>
-                    We sent a 6-digit code {sent.channel === 'sms' ? 'by SMS to' : 'to'}{' '}
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>.
+                    We emailed a 6-digit code to{' '}
+                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>. Check your spam folder if it's
+                    not in your inbox.
                   </>
                 ) : (
                   <>

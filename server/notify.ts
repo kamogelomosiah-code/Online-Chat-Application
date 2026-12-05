@@ -6,10 +6,12 @@
  * the sign-up flow can be tried without any accounts.
  *
  * Email (first one that is set up wins):
- *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com)
- *   2. SMTP_HOST + SMTP_USER + SMTP_PASS      -> any SMTP server, e.g. Gmail
+ *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com), needs your own domain
+ *   2. BREVO_API_KEY + EMAIL_FROM             -> Brevo (https://www.brevo.com), free 300 emails a day;
+ *      EMAIL_FROM must be a sender you verified in Brevo
+ *   3. SMTP_HOST + SMTP_USER + SMTP_PASS      -> any SMTP server, e.g. Gmail
  *      (Render's free plan blocks SMTP, so this only works on other hosts)
- *   3. MASTERAPI_URL + MASTERAPI_KEY          -> MasterAPI one-time codes, when
+ *   4. MASTERAPI_URL + MASTERAPI_KEY          -> MasterAPI one-time codes, when
  *      email is set up there (it sends and checks the code itself)
  *
  * SMS (first one that is set up wins):
@@ -25,8 +27,9 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 
 export type Channel = "email" | "sms";
 
-export function emailProvider(): "resend" | "smtp" | "masterapi" | null {
+export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | null {
   if (env("RESEND_API_KEY") && env("EMAIL_FROM")) return "resend";
+  if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
   if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
   if (masterApiConfig() && env("MASTERAPI_EMAIL_CODES") !== "false") return "masterapi";
   return null;
@@ -99,6 +102,21 @@ async function sendEmail(to: string, code: string) {
         body: JSON.stringify({ from: env("EMAIL_FROM"), to: [to], subject, text, html }),
       }),
       "Resend",
+    );
+    return;
+  }
+  if (provider === "brevo") {
+    // EMAIL_FROM can be "Name <email@x.com>" or just the address.
+    const from = env("EMAIL_FROM");
+    const m = from.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    const sender = m ? { name: m[1].replace(/^"|"$/g, "") || APP_NAME(), email: m[2] } : { name: APP_NAME(), email: from };
+    await check(
+      await fetch(env("BREVO_API_URL") || "https://api.brevo.com/v3/smtp/email", {
+        method: "POST",
+        headers: { "api-key": env("BREVO_API_KEY"), "Content-Type": "application/json", Accept: "application/json" },
+        body: JSON.stringify({ sender, to: [{ email: to }], subject, htmlContent: html }),
+      }),
+      "Brevo",
     );
     return;
   }

@@ -6,7 +6,7 @@ A real-time messenger: people sign up with their phone number or email (we send 
 
 - **Chats**: find anyone on the platform in the **People** tab (by name, full phone number or email) and message them. Typing, online / last seen, and read ticks work like you'd expect. Share photos, videos, voice notes and any document (up to 16 MB, set with `MAX_FILE_MB`).
 - **Follow and Updates**: follow people from their profile or from People. The **Updates** tab shows status posts (text plus a photo or video) from you and everyone you follow. Profiles show followers, following and posts.
-- **Users** open the site (`/`) and sign up with a mobile number or email. We send a 6-digit code there; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
+- **Users** open the site (`/`) and sign up with their email address (one account per email). We email them a 6-digit code; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
 - **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
@@ -29,6 +29,7 @@ Without any of the settings below the site runs in **test mode**: the code is sh
 
 | Service | What to set | Good for |
 | --- | --- | --- |
+| Brevo (recommended on Render) | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
 | MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (email set up on MasterAPI) | Email codes through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
 | Resend | `RESEND_API_KEY`, `EMAIL_FROM` | Email from your own domain |
