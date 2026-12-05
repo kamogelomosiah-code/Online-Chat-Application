@@ -5,9 +5,15 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
+import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
+import { makePersister } from "./server/persist";
+import { describeProviders, sendCode } from "./server/notify";
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_FILE = process.env.CHAT_DATA_FILE || path.join(process.cwd(), "data", "chat-store.json");
+const AUTH_FILE = process.env.AUTH_DATA_FILE || path.join(process.cwd(), "data", "accounts.json");
+// Testing only: show the sign-up code on screen when no email/SMS service is set up.
+const SHOW_CODES_ON_SCREEN = process.env.SHOW_CODES_ON_SCREEN === "true";
 
 const MAX_TEXT = 4000;
 const MAX_NAME = 40;
@@ -50,6 +56,7 @@ function summarize(convo: Conversation, onlineVisitors: Set<string>) {
     id: convo.id,
     visitorName: convo.visitorName,
     visitorEmail: convo.visitorEmail,
+    visitorPhone: convo.visitorPhone,
     createdAt: convo.createdAt,
     lastMessageAt: convo.lastMessageAt,
     unreadForOwner: convo.unreadForOwner,
@@ -78,7 +85,17 @@ function makeLimiter(limit: number, windowMs: number) {
   };
 }
 
+function publicUser(user: User) {
+  return { id: user.id, name: user.name, email: user.email, phone: user.phone };
+}
+
 async function startServer() {
+  const auth = await new AuthStore(await makePersister("auth", AUTH_FILE)).init();
+  console.log(`[signup] ${auth.userCount} account(s) loaded from ${auth.storage === "mongodb" ? "MongoDB" : AUTH_FILE}.`);
+  const providers = describeProviders();
+  console.log(`[signup] Codes by email: ${providers.email}. Codes by SMS: ${providers.sms}.`);
+  if (auth.storage === "file") console.log("[signup] Tip: set MONGODB_URI so accounts survive restarts on hosts with a temporary disk.");
+
   const app = express();
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
@@ -88,6 +105,9 @@ async function startServer() {
 
   const loginLimiter = makeLimiter(5, 60_000);
   const messageLimiter = makeLimiter(20, 10_000);
+  // Codes cost money (SMS) and can be abused, so limit them per device/IP.
+  const codeIpLimiter = makeLimiter(10, 3_600_000);
+  const verifyLimiter = makeLimiter(20, 10 * 60_000);
 
   // conversationId -> number of open visitor sockets
   const visitorSockets = new Map<string, number>();
@@ -99,6 +119,7 @@ async function startServer() {
     envPassword ? safeEqual(password, envPassword) : store.verifyOwnerPassword(password);
   const publicSettings = () => ({
     ...store.settings,
+    appName: process.env.APP_NAME || "Chat",
     ownerOnline: ownerOnline(),
     ownerLastSeenAt: store.ownerLastSeenAt,
     needsSetup: needsSetup(),
@@ -125,6 +146,7 @@ async function startServer() {
     let role: "none" | "visitor" | "owner" = "none";
     let visitorId: string | null = null;
     let ownerToken: string | null = null;
+    let sessionToken: string | null = null;
 
     socket.emit("settings", publicSettings());
 
@@ -221,18 +243,91 @@ async function startServer() {
       if (typeof ack === "function") ack({ ok: true, settings: publicSettings() });
     });
 
-    // ---------------- Visitor ----------------
+    // ---------------- Sign up / sign in with a one-time code ----------------
 
-    socket.on("visitor:hello", (data: { visitorId?: unknown; name?: unknown; email?: unknown }, ack?: Function) => {
+    socket.on("auth:start", async (data: { contact?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
-      if (!isValidId(data?.visitorId)) return ack({ ok: false, error: "Invalid visitor id." });
+      const contact = parseContact(data?.contact);
+      if (!contact) return ack({ ok: false, error: "Enter a valid email address or mobile number." });
+      const issued = auth.issueCode(contact);
+      if (!issued.ok) return ack(issued);
+      if (!codeIpLimiter(ip)) {
+        auth.cancelCode(contact);
+        return ack({ ok: false, error: "Too many codes asked from this device. Try again later." });
+      }
+      try {
+        const delivery = await sendCode(contact.channel, contact.value, issued.code);
+        ack({
+          ok: true,
+          channel: contact.channel,
+          destination: contact.value,
+          delivery,
+          expiresInMs: CODE_TTL_MS,
+          resendInMs: RESEND_AFTER_MS,
+          ...(delivery === "logged" && SHOW_CODES_ON_SCREEN ? { testCode: issued.code } : {}),
+        });
+      } catch (err) {
+        console.error(`[signup] Could not send code to ${contact.value}:`, err);
+        auth.cancelCode(contact);
+        ack({
+          ok: false,
+          error:
+            contact.channel === "email"
+              ? "We couldn't send the email. Check the address and try again."
+              : "We couldn't send the SMS. Check the number and try again.",
+        });
+      }
+    });
+
+    socket.on("auth:verify", (data: { contact?: unknown; code?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!verifyLimiter(ip)) return ack({ ok: false, error: "Too many tries. Wait a few minutes." });
+      const contact = parseContact(data?.contact);
+      if (!contact) return ack({ ok: false, error: "Start again with your email or number." });
+      const res = auth.verifyCode(contact, data?.code);
+      if (!res.ok) return ack(res);
+      console.log(`[signup] ${res.isNew ? "New account" : "Signed in"}: ${contact.value}`);
+      ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
+    });
+
+    socket.on("auth:resume", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again." });
+      ack({ ok: true, user: publicUser(user), needsName: !user.name });
+    });
+
+    socket.on("auth:profile", (data: { token?: unknown; name?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again." });
       const name = cleanText(data?.name, MAX_NAME);
       if (!name) return ack({ ok: false, error: "Please enter your name." });
-      const email = cleanText(data?.email, 120) || undefined;
+      auth.setName(user.id, name);
+      const convo = store.getConversation(user.id);
+      if (convo) {
+        store.upsertConversation(user.id, name, user.email, user.phone);
+        pushConversationToOwner(convo);
+      }
+      ack({ ok: true, user: publicUser(user) });
+    });
 
-      if (visitorId && visitorId !== data.visitorId) return ack({ ok: false, error: "Already signed in." });
-      const isNew = !store.getConversation(data.visitorId);
-      const convo = store.upsertConversation(data.visitorId, name, email);
+    socket.on("auth:logout", (data: { token?: unknown }) => {
+      auth.revokeToken(data?.token);
+    });
+
+    // ---------------- Visitor (a signed-up user) ----------------
+
+    socket.on("visitor:hello", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again.", signedOut: true });
+      if (!user.name) return ack({ ok: false, error: "Please choose your name first.", needsName: true });
+
+      if (visitorId && visitorId !== user.id) return ack({ ok: false, error: "Already signed in." });
+      sessionToken = data.token as string;
+      const isNew = !store.getConversation(user.id);
+      const convo = store.upsertConversation(user.id, user.name, user.email, user.phone);
 
       if (!visitorId) {
         visitorId = convo.id;
@@ -246,6 +341,7 @@ async function startServer() {
         messages: convo.messages,
         ownerLastReadAt: convo.ownerLastReadAt,
         settings: publicSettings(),
+        user: publicUser(user),
       });
       if (isNew || convo.messages.length > 0) pushConversationToOwner(convo);
     });
@@ -262,6 +358,7 @@ async function startServer() {
       const reply = (res: object) => typeof ack === "function" && ack(res);
       if (!messageLimiter(socket.id)) return reply({ ok: false, error: "You're sending messages too quickly." });
 
+      if (role === "visitor" && !auth.userForToken(sessionToken)) return reply({ ok: false, error: "Please sign in again." });
       const conversationId = role === "visitor" ? visitorId : role === "owner" ? data?.conversationId : null;
       if (!isValidId(conversationId)) return reply({ ok: false, error: "Not connected to a conversation." });
 

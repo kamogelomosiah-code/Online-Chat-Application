@@ -11,6 +11,8 @@ export interface Message {
 }
 
 export interface Settings {
+  /** Name of the app shown on the sign-up screen (APP_NAME on the host). */
+  appName?: string;
   ownerName: string;
   welcomeMessage: string;
   ownerOnline: boolean;
@@ -25,6 +27,7 @@ export interface ConversationSummary {
   id: string;
   visitorName: string;
   visitorEmail?: string;
+  visitorPhone?: string;
   createdAt: number;
   lastMessageAt: number;
   unreadForOwner: number;
@@ -37,4 +40,12 @@ export interface ConversationSummary {
 export interface Ack {
   ok: boolean;
   error?: string;
+}
+
+/** A signed-up user, as the server shares it with that user. */
+export interface UserProfile {
+  id: string;
+  name: string;
+  email?: string;
+  phone?: string;
 }

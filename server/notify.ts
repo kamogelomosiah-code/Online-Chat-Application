@@ -1,0 +1,158 @@
+/**
+ * Sends sign-up codes by email or SMS.
+ *
+ * Which service is used depends on the settings (environment variables) on the
+ * host. When none are set, the code is written to the server log instead, so
+ * the sign-up flow can be tried without any accounts.
+ *
+ * Email (first one that is set up wins):
+ *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com)
+ *   2. SMTP_HOST + SMTP_USER + SMTP_PASS      -> any SMTP server, e.g. Gmail
+ *
+ * SMS (first one that is set up wins):
+ *   1. SMSPORTAL_CLIENT_ID + SMSPORTAL_SECRET -> SMSPortal (South Africa)
+ *   2. TWILIO_ACCOUNT_SID + TWILIO_AUTH_TOKEN
+ *      + TWILIO_FROM or TWILIO_MESSAGING_SERVICE_SID -> Twilio
+ */
+
+const env = (name: string) => (process.env[name] || "").trim();
+const APP_NAME = () => env("APP_NAME") || "Chat";
+
+export type Channel = "email" | "sms";
+
+export function emailProvider(): "resend" | "smtp" | null {
+  if (env("RESEND_API_KEY") && env("EMAIL_FROM")) return "resend";
+  if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
+  return null;
+}
+
+export function smsProvider(): "smsportal" | "twilio" | null {
+  if (env("SMSPORTAL_CLIENT_ID") && env("SMSPORTAL_SECRET")) return "smsportal";
+  if (env("TWILIO_ACCOUNT_SID") && env("TWILIO_AUTH_TOKEN") && (env("TWILIO_FROM") || env("TWILIO_MESSAGING_SERVICE_SID")))
+    return "twilio";
+  return null;
+}
+
+export function providerFor(channel: Channel) {
+  return channel === "email" ? emailProvider() : smsProvider();
+}
+
+export function describeProviders() {
+  return { email: emailProvider() || "log only", sms: smsProvider() || "log only" };
+}
+
+function codeText(code: string) {
+  return `${code} is your ${APP_NAME()} code. It expires in 10 minutes. Don't share it with anyone.`;
+}
+
+async function check(res: Response, service: string) {
+  if (res.ok) return res;
+  const body = await res.text().catch(() => "");
+  throw new Error(`${service} answered ${res.status}: ${body.slice(0, 300)}`);
+}
+
+// ---------------- Email ----------------
+
+async function sendEmail(to: string, code: string) {
+  const subject = `${code} is your ${APP_NAME()} code`;
+  const text = codeText(code);
+  const html = `<div style="font-family:system-ui,sans-serif;max-width:420px;margin:auto;padding:24px">
+  <p style="color:#555">Use this code to finish signing up to ${APP_NAME()}:</p>
+  <p style="font-size:32px;letter-spacing:8px;font-weight:700;color:#4f46e5;margin:16px 0">${code}</p>
+  <p style="color:#888;font-size:13px">It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>
+</div>`;
+
+  const provider = emailProvider();
+  if (provider === "resend") {
+    await check(
+      await fetch("https://api.resend.com/emails", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "Content-Type": "application/json" },
+        body: JSON.stringify({ from: env("EMAIL_FROM"), to: [to], subject, text, html }),
+      }),
+      "Resend",
+    );
+    return;
+  }
+  if (provider === "smtp") {
+    const nodemailer = await import("nodemailer");
+    const port = Number(env("SMTP_PORT")) || 465;
+    const transport = nodemailer.createTransport({
+      host: env("SMTP_HOST"),
+      port,
+      secure: port === 465,
+      auth: { user: env("SMTP_USER"), pass: env("SMTP_PASS") },
+    });
+    await transport.sendMail({ from: env("EMAIL_FROM") || `${APP_NAME()} <${env("SMTP_USER")}>`, to, subject, text, html });
+    return;
+  }
+  throw new Error("No email service set up");
+}
+
+// ---------------- SMS ----------------
+
+let smsPortalToken: { value: string; expires: number } | null = null;
+
+async function smsPortalAuth() {
+  if (smsPortalToken && smsPortalToken.expires > Date.now()) return smsPortalToken.value;
+  const basic = Buffer.from(`${env("SMSPORTAL_CLIENT_ID")}:${env("SMSPORTAL_SECRET")}`).toString("base64");
+  const res = await check(
+    await fetch("https://rest.smsportal.com/v1/Authentication", { headers: { Authorization: `Basic ${basic}` } }),
+    "SMSPortal",
+  );
+  const data = (await res.json()) as { token: string };
+  // Tokens last 24 hours; refresh a bit earlier.
+  smsPortalToken = { value: data.token, expires: Date.now() + 20 * 3_600_000 };
+  return data.token;
+}
+
+async function sendSms(to: string, code: string) {
+  const text = codeText(code);
+  const provider = smsProvider();
+  if (provider === "smsportal") {
+    const token = await smsPortalAuth();
+    await check(
+      await fetch("https://rest.smsportal.com/v1/bulkmessages", {
+        method: "POST",
+        headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" },
+        // SMSPortal takes the number without the leading "+".
+        body: JSON.stringify({ messages: [{ content: text, destination: to.replace(/^\+/, "") }] }),
+      }),
+      "SMSPortal",
+    );
+    return;
+  }
+  if (provider === "twilio") {
+    const sid = env("TWILIO_ACCOUNT_SID");
+    const form = new URLSearchParams({ To: to, Body: text });
+    if (env("TWILIO_MESSAGING_SERVICE_SID")) form.set("MessagingServiceSid", env("TWILIO_MESSAGING_SERVICE_SID"));
+    else form.set("From", env("TWILIO_FROM"));
+    await check(
+      await fetch(`https://api.twilio.com/2010-04-01/Accounts/${sid}/Messages.json`, {
+        method: "POST",
+        headers: {
+          Authorization: `Basic ${Buffer.from(`${sid}:${env("TWILIO_AUTH_TOKEN")}`).toString("base64")}`,
+          "Content-Type": "application/x-www-form-urlencoded",
+        },
+        body: form,
+      }),
+      "Twilio",
+    );
+    return;
+  }
+  throw new Error("No SMS service set up");
+}
+
+/**
+ * Sends the code. Returns "sent" when a real email/SMS went out, or "logged"
+ * when no service is set up and the code was only written to the server log.
+ */
+export async function sendCode(channel: Channel, to: string, code: string): Promise<"sent" | "logged"> {
+  if (!providerFor(channel)) {
+    console.log(`[signup] No ${channel === "email" ? "email" : "SMS"} service set up. Code for ${to}: ${code}`);
+    return "logged";
+  }
+  if (channel === "email") await sendEmail(to, code);
+  else await sendSms(to, code);
+  return "sent";
+}
