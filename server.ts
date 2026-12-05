@@ -1,13 +1,83 @@
+import "dotenv/config";
 import express from "express";
 import { createServer } from "http";
-import { Server } from "socket.io";
+import { Server, Socket } from "socket.io";
 import path from "path";
-import { createServer as createViteServer } from "vite";
+import crypto from "crypto";
+import { ChatStore, Conversation } from "./server/store";
 
-interface UserProfile {
-  username: string;
-  displayPicture: string | null;
-  socketId: string;
+const PORT = Number(process.env.PORT) || 3000;
+const DATA_FILE = process.env.CHAT_DATA_FILE || path.join(process.cwd(), "data", "chat-store.json");
+
+const MAX_TEXT = 4000;
+const MAX_NAME = 40;
+const MAX_ATTACHMENT_CHARS = 4_000_000; // ~3 MB file once base64 encoded
+
+let ownerPassword = process.env.OWNER_PASSWORD || "";
+if (!ownerPassword) {
+  ownerPassword = crypto.randomBytes(9).toString("base64url");
+  console.warn(
+    `\n[chat] OWNER_PASSWORD is not set. A temporary owner password was generated for this run:\n\n    ${ownerPassword}\n\n` +
+      `Set OWNER_PASSWORD in your environment (or .env) to choose your own.\n`,
+  );
+}
+
+const store = new ChatStore(DATA_FILE, {
+  ownerName: process.env.OWNER_NAME || "Support",
+  welcomeMessage: process.env.WELCOME_MESSAGE || "Hi there! Send a message and I'll reply as soon as I can.",
+});
+
+function safeEqual(a: string, b: string) {
+  const ha = crypto.createHash("sha256").update(a).digest();
+  const hb = crypto.createHash("sha256").update(b).digest();
+  return crypto.timingSafeEqual(ha, hb);
+}
+
+function cleanText(value: unknown, max: number) {
+  return typeof value === "string" ? value.trim().slice(0, max) : "";
+}
+
+function cleanAttachment(value: unknown, kind: "image" | "audio") {
+  if (typeof value !== "string") return undefined;
+  if (!value.startsWith(`data:${kind}/`)) return undefined;
+  if (value.length > MAX_ATTACHMENT_CHARS) return undefined;
+  return value;
+}
+
+function isValidId(value: unknown): value is string {
+  return typeof value === "string" && /^[A-Za-z0-9_-]{8,64}$/.test(value);
+}
+
+function summarize(convo: Conversation, onlineVisitors: Set<string>) {
+  const last = convo.messages[convo.messages.length - 1];
+  return {
+    id: convo.id,
+    visitorName: convo.visitorName,
+    visitorEmail: convo.visitorEmail,
+    createdAt: convo.createdAt,
+    lastMessageAt: convo.lastMessageAt,
+    unreadForOwner: convo.unreadForOwner,
+    online: onlineVisitors.has(convo.id),
+    lastMessage: last
+      ? {
+          from: last.from,
+          text: last.text || (last.image ? "📷 Photo" : last.audio ? "🎙️ Voice note" : ""),
+          timestamp: last.timestamp,
+        }
+      : null,
+  };
+}
+
+/** Very small sliding-window limiter, keyed by anything (socket id, IP, …). */
+function makeLimiter(limit: number, windowMs: number) {
+  const hits = new Map<string, number[]>();
+  return (key: string) => {
+    const now = Date.now();
+    const recent = (hits.get(key) || []).filter((t) => now - t < windowMs);
+    recent.push(now);
+    hits.set(key, recent);
+    return recent.length <= limit;
+  };
 }
 
 async function startServer() {
@@ -15,121 +85,185 @@ async function startServer() {
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
     cors: { origin: "*" },
+    maxHttpBufferSize: 6e6,
   });
 
-  const PORT = 3000;
+  const loginLimiter = makeLimiter(5, 60_000);
+  const messageLimiter = makeLimiter(20, 10_000);
 
-  // Map of ip -> UserProfile
-  const ipProfiles = new Map<string, UserProfile>();
-  const socketToIp = new Map<string, string>();
+  // conversationId -> number of open visitor sockets
+  const visitorSockets = new Map<string, number>();
+  const onlineVisitors = () => new Set(visitorSockets.keys());
+  const ownerOnline = () => (io.sockets.adapter.rooms.get("owner")?.size || 0) > 0;
 
-  function getIp(socket: any) {
-    const header = socket.handshake.headers['x-forwarded-for'];
-    const ip = (Array.isArray(header) ? header[0] : header?.split(',')[0]) || socket.handshake.address;
-    return ip;
+  const publicSettings = () => ({ ...store.settings, ownerOnline: ownerOnline() });
+
+  function pushConversationToOwner(convo: Conversation) {
+    io.to("owner").emit("owner:conversation", summarize(convo, onlineVisitors()));
   }
 
-  function broadcastUserList() {
-    // Only send online users
-    const onlineUsers = Array.from(ipProfiles.entries())
-      .map(([ip, profile]) => ({ ...profile, ip }))
-      .filter(u => u.socketId); // Only currently connected
-    io.emit("user_list", onlineUsers);
+  function broadcastOwnerStatus() {
+    io.emit("owner:status", { online: ownerOnline() });
+  }
+
+  function getIp(socket: Socket) {
+    const header = socket.handshake.headers["x-forwarded-for"];
+    return (Array.isArray(header) ? header[0] : header?.split(",")[0])?.trim() || socket.handshake.address;
   }
 
   io.on("connection", (socket) => {
     const ip = getIp(socket);
-    socketToIp.set(socket.id, ip);
+    let role: "none" | "visitor" | "owner" = "none";
+    let visitorId: string | null = null;
+    let ownerToken: string | null = null;
 
-    // If they already have an IP locked profile, auto join them? 
-    // They will send "join" anyway.
+    socket.emit("settings", publicSettings());
 
-    socket.on("join", (data: { username: string, displayPicture?: string | null }) => {
-      const { username, displayPicture } = data;
-      const existingProfileId = ipProfiles.get(ip);
-      
-      // Check if another IP is using this username
-      for (const [otherIp, profile] of ipProfiles.entries()) {
-        if (profile.username === username && otherIp !== ip) {
-          socket.emit("join_error", "Username is already registered to another user's session.");
-          return;
-        }
+    // ---------------- Owner ----------------
+
+    function becomeOwner(token: string) {
+      role = "owner";
+      ownerToken = token;
+      const wasOnline = ownerOnline();
+      socket.join("owner");
+      if (!wasOnline) broadcastOwnerStatus();
+      const online = onlineVisitors();
+      return {
+        ok: true,
+        token,
+        settings: publicSettings(),
+        conversations: store.listConversations().map((c) => summarize(c, online)),
+      };
+    }
+
+    socket.on("owner:login", (data: { password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!loginLimiter(ip)) return ack({ ok: false, error: "Too many attempts. Wait a minute and try again." });
+      const password = typeof data?.password === "string" ? data.password : "";
+      if (!password || !safeEqual(password, ownerPassword)) {
+        return ack({ ok: false, error: "That password is not right." });
+      }
+      ack(becomeOwner(store.createOwnerToken()));
+    });
+
+    socket.on("owner:resume", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!store.isOwnerToken(data?.token)) return ack({ ok: false, error: "Session expired. Sign in again." });
+      ack(becomeOwner(data.token as string));
+    });
+
+    socket.on("owner:logout", () => {
+      if (role !== "owner" || !ownerToken) return;
+      store.revokeOwnerToken(ownerToken);
+      socket.leave("owner");
+      role = "none";
+      ownerToken = null;
+      broadcastOwnerStatus();
+    });
+
+    socket.on("owner:open", (data: { conversationId?: unknown }, ack?: Function) => {
+      if (role !== "owner" || typeof ack !== "function" || !isValidId(data?.conversationId)) return;
+      const convo = store.markReadByOwner(data.conversationId);
+      if (!convo) return ack({ ok: false });
+      ack({ ok: true, messages: convo.messages });
+      pushConversationToOwner(convo);
+      io.to(`visitor:${convo.id}`).emit("visitor:seen", { at: convo.ownerLastReadAt });
+    });
+
+    socket.on("owner:delete", (data: { conversationId?: unknown }) => {
+      if (role !== "owner" || !isValidId(data?.conversationId)) return;
+      store.deleteConversation(data.conversationId);
+      io.to("owner").emit("owner:deleted", { conversationId: data.conversationId });
+    });
+
+    socket.on("owner:settings", (data: { ownerName?: unknown; welcomeMessage?: unknown }, ack?: Function) => {
+      if (role !== "owner") return;
+      const patch: Record<string, string> = {};
+      const name = cleanText(data?.ownerName, MAX_NAME);
+      const welcome = cleanText(data?.welcomeMessage, 500);
+      if (name) patch.ownerName = name;
+      if (welcome) patch.welcomeMessage = welcome;
+      store.updateSettings(patch);
+      io.emit("settings", publicSettings());
+      if (typeof ack === "function") ack({ ok: true, settings: publicSettings() });
+    });
+
+    // ---------------- Visitor ----------------
+
+    socket.on("visitor:hello", (data: { visitorId?: unknown; name?: unknown; email?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!isValidId(data?.visitorId)) return ack({ ok: false, error: "Invalid visitor id." });
+      const name = cleanText(data?.name, MAX_NAME);
+      if (!name) return ack({ ok: false, error: "Please enter your name." });
+      const email = cleanText(data?.email, 120) || undefined;
+
+      if (visitorId && visitorId !== data.visitorId) return ack({ ok: false, error: "Already signed in." });
+      const isNew = !store.getConversation(data.visitorId);
+      const convo = store.upsertConversation(data.visitorId, name, email);
+
+      if (!visitorId) {
+        visitorId = convo.id;
+        role = "visitor";
+        socket.join(`visitor:${convo.id}`);
+        visitorSockets.set(convo.id, (visitorSockets.get(convo.id) || 0) + 1);
       }
 
-      // If this IP has a different name, override it to their locked name if we want strict locking,
-      // or we can just update their profile. The prompt said "lock in the names of clients to their IP"
-      // It implies if an IP has registered a name, they continue using it, but since this is first time:
-      let finalName = username;
-      if (existingProfileId && existingProfileId.username) {
-        finalName = existingProfileId.username; // Force their locked name
-      }
-
-      ipProfiles.set(ip, {
-        username: finalName,
-        displayPicture: displayPicture || existingProfileId?.displayPicture || null,
-        socketId: socket.id
+      ack({
+        ok: true,
+        messages: convo.messages,
+        ownerLastReadAt: convo.ownerLastReadAt,
+        settings: publicSettings(),
       });
-
-      socket.emit("join_success", { username: finalName, displayPicture });
-      broadcastUserList();
-      io.emit("user_joined", finalName);
+      if (isNew || convo.messages.length > 0) pushConversationToOwner(convo);
     });
 
-    socket.on("update_profile", (data: { displayPicture: string }) => {
-      const profile = ipProfiles.get(ip);
-      if (profile) {
-        profile.displayPicture = data.displayPicture;
-        ipProfiles.set(ip, profile);
-        broadcastUserList();
-      }
+    // ---------------- Shared ----------------
+
+    socket.on("message:send", (data: { conversationId?: unknown; text?: unknown; image?: unknown; audio?: unknown }, ack?: Function) => {
+      const reply = (res: object) => typeof ack === "function" && ack(res);
+      if (!messageLimiter(socket.id)) return reply({ ok: false, error: "You're sending messages too quickly." });
+
+      const conversationId = role === "visitor" ? visitorId : role === "owner" ? data?.conversationId : null;
+      if (!isValidId(conversationId)) return reply({ ok: false, error: "Not connected to a conversation." });
+
+      const text = cleanText(data?.text, MAX_TEXT);
+      const image = cleanAttachment(data?.image, "image");
+      const audio = cleanAttachment(data?.audio, "audio");
+      if (!text && !image && !audio) return reply({ ok: false, error: "Empty message." });
+
+      const msg = store.addMessage(conversationId, role === "owner" ? "owner" : "visitor", { text, image, audio });
+      if (!msg) return reply({ ok: false, error: "Conversation not found." });
+
+      io.to(`visitor:${conversationId}`).emit("message:new", msg);
+      io.to("owner").emit("message:new", msg);
+      pushConversationToOwner(store.getConversation(conversationId)!);
+      reply({ ok: true, message: msg });
     });
 
-    socket.on("chat_message", (msg) => {
-      // Must have recipient, no public chat
-      if (msg.recipient && msg.recipient !== "All" && msg.recipient !== "") {
-        // Find recipient's IP profile
-        let recipientProfile: UserProfile | undefined;
-        let recipientIp: string | undefined;
-
-        for (const [rIp, profile] of ipProfiles.entries()) {
-          if (profile.username === msg.recipient) {
-            recipientProfile = profile;
-            recipientIp = rIp;
-            break;
-          }
-        }
-
-        if (recipientProfile && recipientProfile.socketId) {
-          io.to(recipientProfile.socketId).emit("chat_message", msg);
-          socket.emit("chat_message", msg); // Also emit to sender
-        }
-      }
-    });
-
-    socket.on("typing", (data) => {
-      if (data.recipient) {
-        for (const [rIp, profile] of ipProfiles.entries()) {
-          if (profile.username === data.recipient && profile.socketId) {
-            io.to(profile.socketId).emit("typing", data);
-            break;
-          }
-        }
+    socket.on("typing", (data: { conversationId?: unknown; isTyping?: unknown }) => {
+      const isTyping = !!data?.isTyping;
+      if (role === "visitor" && visitorId) {
+        socket.to("owner").emit("typing", { conversationId: visitorId, from: "visitor", isTyping });
+      } else if (role === "owner" && isValidId(data?.conversationId)) {
+        io.to(`visitor:${data.conversationId}`).emit("typing", { conversationId: data.conversationId, from: "owner", isTyping });
       }
     });
 
     socket.on("disconnect", () => {
-      socketToIp.delete(socket.id);
-      const profile = ipProfiles.get(ip);
-      if (profile && profile.socketId === socket.id) {
-        profile.socketId = ""; // mark offline
-        broadcastUserList();
-        io.emit("user_left", profile.username);
+      if (role === "visitor" && visitorId) {
+        const left = (visitorSockets.get(visitorId) || 1) - 1;
+        if (left <= 0) visitorSockets.delete(visitorId);
+        else visitorSockets.set(visitorId, left);
+        const convo = store.getConversation(visitorId);
+        if (convo) pushConversationToOwner(convo);
       }
+      if (role === "owner") broadcastOwnerStatus();
     });
   });
 
   // Vite middleware for development
   if (process.env.NODE_ENV !== "production") {
+    const { createServer: createViteServer } = await import("vite");
     const vite = await createViteServer({
       server: { middlewareMode: true },
       appType: "spa",
@@ -138,13 +272,14 @@ async function startServer() {
   } else {
     const distPath = path.join(process.cwd(), "dist");
     app.use(express.static(distPath));
-    app.get("*", (req, res) => {
+    app.get("*", (_req, res) => {
       res.sendFile(path.join(distPath, "index.html"));
     });
   }
 
   httpServer.listen(PORT, "0.0.0.0", () => {
     console.log(`Server running on http://localhost:${PORT}`);
+    console.log(`Owner inbox: http://localhost:${PORT}/admin`);
   });
 }
 
