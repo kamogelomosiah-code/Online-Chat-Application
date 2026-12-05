@@ -6,7 +6,7 @@ A real-time messenger: people sign up with their phone number or email (we send 
 
 - **Chats**: find anyone on the platform in the **People** tab (by name, full phone number or email) and message them. Typing, online / last seen, and read ticks work like you'd expect. Share photos, videos, voice notes and any document (up to 16 MB, set with `MAX_FILE_MB`).
 - **Follow and Updates**: follow people from their profile or from People. The **Updates** tab shows status posts (text plus a photo or video) from you and everyone you follow. Profiles show followers, following and posts.
-- **Users** open the site (`/`) and sign up with a mobile number or email. We send a 6-digit code there; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
+- **Users** open the site (`/`) and sign up with their email address (one account per email). We email them a 6-digit code; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
 - **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
@@ -18,7 +18,7 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 
 - Accounts, chats between users, follows, status posts and the support chats are saved in MasterAPI's key-value store (`chat.auth`, `chat.social`, `chat.support`).
 - Shared photos, videos, voice notes and documents are saved in MasterAPI Files, in the `chat-uploads/` folder (10 MB each, 100 MB per app by default on MasterAPI).
-- Email sign-up codes are sent and checked by MasterAPI's one-time codes, once email (`RESEND_API_KEY`) is set up on MasterAPI. Until then the app stays in test mode.
+- Email sign-up codes are sent and checked by MasterAPI's one-time codes, from your own Gmail. On MasterAPI's Render service, set up Gmail with the Gmail script (`GMAIL_SCRIPT_URL` + `GMAIL_SCRIPT_SECRET`, shown in the MasterAPI console under Services → Mail), because Render's free plan blocks Gmail's normal SMTP login. Until email works on MasterAPI the app stays in test mode. If `RESEND_API_KEY` is set on this server, Resend sends the codes instead.
 - The key stays on this server; the browser never sees it.
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
@@ -29,9 +29,10 @@ Without any of the settings below the site runs in **test mode**: the code is sh
 
 | Service | What to set | Good for |
 | --- | --- | --- |
-| MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (email set up on MasterAPI) | Email codes through your own backend |
+| Brevo | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
+| MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
-| Resend | `RESEND_API_KEY`, `EMAIL_FROM` | Email from your own domain |
+| Resend (used first when set) | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Free 3,000 emails a month. Until a domain is verified, Resend only delivers to your own Resend login email; everyone else gets the code on screen |
 | SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | SMS worldwide |
 

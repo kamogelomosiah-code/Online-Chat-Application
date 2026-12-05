@@ -390,7 +390,10 @@ async function startServer() {
     socket.on("auth:start", async (data: { contact?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       const contact = parseContact(data?.contact);
-      if (!contact) return ack({ ok: false, error: "Enter a valid email address or mobile number." });
+      if (!contact) return ack({ ok: false, error: "Enter a valid email address, like you@example.com." });
+      // Sign-up is by email (one account per email). Phone sign-up can be switched back on.
+      if (contact.channel === "sms" && process.env.ALLOW_PHONE_SIGNUP !== "true")
+        return ack({ ok: false, error: "Please sign up with your email address." });
       const issued = auth.issueCode(contact);
       if (!issued.ok) return ack(issued);
       if (!codeIpLimiter(ip)) {
