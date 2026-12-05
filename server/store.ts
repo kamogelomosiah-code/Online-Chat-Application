@@ -18,6 +18,7 @@ export interface Conversation {
   id: string;
   visitorName: string;
   visitorEmail?: string;
+  visitorPhone?: string;
   createdAt: number;
   lastMessageAt: number;
   unreadForOwner: number;
@@ -161,7 +162,7 @@ export class ChatStore {
     return this.data.conversations[id];
   }
 
-  upsertConversation(id: string, visitorName: string, visitorEmail?: string) {
+  upsertConversation(id: string, visitorName: string, visitorEmail?: string, visitorPhone?: string) {
     const now = Date.now();
     let convo = this.data.conversations[id];
     if (!convo) {
@@ -169,6 +170,7 @@ export class ChatStore {
         id,
         visitorName,
         visitorEmail,
+        visitorPhone,
         createdAt: now,
         lastMessageAt: now,
         unreadForOwner: 0,
@@ -179,6 +181,7 @@ export class ChatStore {
     } else {
       convo.visitorName = visitorName;
       if (visitorEmail !== undefined) convo.visitorEmail = visitorEmail;
+      if (visitorPhone !== undefined) convo.visitorPhone = visitorPhone;
     }
     this.save();
     return convo;

@@ -5,9 +5,23 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
+import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
+import { makePersister } from "./server/persist";
+import { describeProviders, sendCode } from "./server/notify";
+import { SocialStore, DirectChat, Attachment } from "./server/social";
+import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
 const PORT = Number(process.env.PORT) || 3000;
 const DATA_FILE = process.env.CHAT_DATA_FILE || path.join(process.cwd(), "data", "chat-store.json");
+const AUTH_FILE = process.env.AUTH_DATA_FILE || path.join(process.cwd(), "data", "accounts.json");
+const SOCIAL_FILE = process.env.SOCIAL_DATA_FILE || path.join(process.cwd(), "data", "social.json");
+const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), "data", "uploads");
+const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || 16;
+const MAX_ABOUT = 140;
+const MAX_POST = 1000;
+// Test ("dummy") mode: while no email/SMS service is set up, the sign-up code is
+// shown on screen. Set SHOW_CODES_ON_SCREEN=false to only write it to the log.
+const SHOW_CODES_ON_SCREEN = process.env.SHOW_CODES_ON_SCREEN !== "false";
 
 const MAX_TEXT = 4000;
 const MAX_NAME = 40;
@@ -50,6 +64,7 @@ function summarize(convo: Conversation, onlineVisitors: Set<string>) {
     id: convo.id,
     visitorName: convo.visitorName,
     visitorEmail: convo.visitorEmail,
+    visitorPhone: convo.visitorPhone,
     createdAt: convo.createdAt,
     lastMessageAt: convo.lastMessageAt,
     unreadForOwner: convo.unreadForOwner,
@@ -78,7 +93,21 @@ function makeLimiter(limit: number, windowMs: number) {
   };
 }
 
+function publicUser(user: User) {
+  return { id: user.id, name: user.name, email: user.email, phone: user.phone };
+}
+
 async function startServer() {
+  const auth = await new AuthStore(await makePersister("auth", AUTH_FILE)).init();
+  console.log(`[signup] ${auth.userCount} account(s) loaded from ${auth.storage === "mongodb" ? "MongoDB" : AUTH_FILE}.`);
+  const providers = describeProviders();
+  console.log(`[signup] Codes by email: ${providers.email}. Codes by SMS: ${providers.sms}.`);
+  if (auth.storage === "file") console.log("[signup] Tip: set MONGODB_URI so accounts survive restarts on hosts with a temporary disk.");
+
+  const social = await new SocialStore(await makePersister("social", SOCIAL_FILE)).init();
+  const files = await makeFileStore(UPLOADS_DIR);
+  console.log(`[files] Shared files: ${files.kind === "mongodb" ? "MongoDB" : UPLOADS_DIR}. Max ${MAX_FILE_MB} MB each.`);
+
   const app = express();
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
@@ -88,6 +117,129 @@ async function startServer() {
 
   const loginLimiter = makeLimiter(5, 60_000);
   const messageLimiter = makeLimiter(20, 10_000);
+  // Codes cost money (SMS) and can be abused, so limit them per device/IP.
+  const codeIpLimiter = makeLimiter(10, 3_600_000);
+  const verifyLimiter = makeLimiter(20, 10 * 60_000);
+  const uploadLimiter = makeLimiter(30, 60_000);
+  const searchLimiter = makeLimiter(60, 60_000);
+
+  // ---------------- Shared files (photos, voice notes, documents) ----------------
+
+  app.post(
+    "/api/upload",
+    express.raw({ type: () => true, limit: `${MAX_FILE_MB}mb` }),
+    async (req, res) => {
+      const header = req.headers.authorization || "";
+      const user = auth.userForToken(header.replace(/^Bearer\s+/i, ""));
+      if (!user) return res.status(401).json({ ok: false, error: "Please sign in again." });
+      if (!uploadLimiter(user.id)) return res.status(429).json({ ok: false, error: "Too many files at once. Wait a minute." });
+      const data = req.body as Buffer;
+      if (!Buffer.isBuffer(data) || data.length === 0) return res.status(400).json({ ok: false, error: "The file is empty." });
+      let name = "file";
+      try {
+        name = decodeURIComponent(String(req.headers["x-file-name"] || "file"));
+      } catch {
+        /* keep default */
+      }
+      name = name.replace(/[\\/\r\n"]/g, "_").slice(0, 120) || "file";
+      const type = String(req.headers["content-type"] || "application/octet-stream").split(";")[0].trim().toLowerCase().slice(0, 100);
+      try {
+        const meta = await files.save({ name, type, size: data.length, ownerId: user.id }, data);
+        res.json({ ok: true, id: meta.id, name: meta.name, size: meta.size, type: meta.type, url: `/files/${meta.id}` });
+      } catch (err) {
+        console.error("[files] Upload failed:", err);
+        res.status(500).json({ ok: false, error: "Could not save the file." });
+      }
+    },
+  );
+
+  app.get("/files/:id", async (req, res) => {
+    const found = await files.open(req.params.id).catch(() => null);
+    if (!found) return res.status(404).send("Not found");
+    const { meta, stream } = found;
+    const inline = isInlineType(meta.type);
+    res.setHeader("Content-Type", inline ? meta.type : "application/octet-stream");
+    res.setHeader("Content-Length", String(meta.size));
+    res.setHeader("X-Content-Type-Options", "nosniff");
+    res.setHeader("Cache-Control", "private, max-age=31536000, immutable");
+    res.setHeader(
+      "Content-Disposition",
+      `${inline ? "inline" : "attachment"}; filename*=UTF-8''${encodeURIComponent(meta.name)}`,
+    );
+    stream.on("error", () => res.end());
+    stream.pipe(res);
+  });
+
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === "entity.too.large") return res.status(413).json({ ok: false, error: `Files can be up to ${MAX_FILE_MB} MB.` });
+    next(err);
+  });
+
+  async function attachmentFrom(fileId: unknown): Promise<Attachment | undefined | null> {
+    if (fileId === undefined || fileId === null || fileId === "") return undefined;
+    if (!isFileId(fileId)) return null;
+    const meta = await files.meta(fileId).catch(() => null);
+    if (!meta) return null;
+    return { kind: attachmentKind(meta.type), url: `/files/${meta.id}`, name: meta.name, size: meta.size, type: meta.type };
+  }
+
+  // ---------------- People, presence, chats ----------------
+
+  // userId -> number of open sockets
+  const userSockets = new Map<string, number>();
+  const isOnline = (id: string) => (userSockets.get(id) || 0) > 0;
+
+  function profileFor(user: User, viewerId: string) {
+    const counts = social.counts(user.id);
+    return {
+      id: user.id,
+      name: user.name,
+      about: user.about || "",
+      online: isOnline(user.id),
+      lastSeenAt: user.lastSeenAt || user.lastSignInAt,
+      followers: counts.followers,
+      following: counts.following,
+      isFollowing: social.isFollowing(viewerId, user.id),
+      followsYou: social.isFollowing(user.id, viewerId),
+      isMe: user.id === viewerId,
+    };
+  }
+
+  function chatSummary(chat: DirectChat, meId: string) {
+    const otherId = chat.members[0] === meId ? chat.members[1] : chat.members[0];
+    const other = auth.getUser(otherId);
+    const last = chat.messages[chat.messages.length - 1];
+    const myRead = chat.readAt[meId] || 0;
+    return {
+      id: chat.id,
+      user: other ? profileFor(other, meId) : { id: otherId, name: "Deleted account", about: "", online: false, lastSeenAt: 0 },
+      lastMessageAt: chat.lastMessageAt,
+      otherReadAt: chat.readAt[otherId] || 0,
+      unread: chat.messages.filter((m) => m.from !== meId && m.timestamp > myRead).length,
+      lastMessage: last
+        ? {
+            from: last.from,
+            text: last.text || attachmentLabel(last.attachment),
+            timestamp: last.timestamp,
+          }
+        : null,
+    };
+  }
+
+  function attachmentLabel(a?: Attachment) {
+    if (!a) return "";
+    return a.kind === "image" ? "📷 Photo" : a.kind === "audio" ? "🎙️ Voice note" : a.kind === "video" ? "🎬 Video" : `📄 ${a.name}`;
+  }
+
+  function postView(post: { id: string; userId: string; text: string; attachment?: Attachment; createdAt: number }) {
+    const author = auth.getUser(post.userId);
+    return { ...post, authorName: author?.name || "Deleted account" };
+  }
+
+  function broadcastPresence(userId: string) {
+    const user = auth.getUser(userId);
+    io.emit("presence", { userId, online: isOnline(userId), lastSeenAt: user?.lastSeenAt || 0 });
+  }
 
   // conversationId -> number of open visitor sockets
   const visitorSockets = new Map<string, number>();
@@ -99,6 +251,7 @@ async function startServer() {
     envPassword ? safeEqual(password, envPassword) : store.verifyOwnerPassword(password);
   const publicSettings = () => ({
     ...store.settings,
+    appName: process.env.APP_NAME || "Chat",
     ownerOnline: ownerOnline(),
     ownerLastSeenAt: store.ownerLastSeenAt,
     needsSetup: needsSetup(),
@@ -125,6 +278,10 @@ async function startServer() {
     let role: "none" | "visitor" | "owner" = "none";
     let visitorId: string | null = null;
     let ownerToken: string | null = null;
+    let sessionToken: string | null = null;
+    // Set once a signed-up user opens the app (user:hello).
+    let meId: string | null = null;
+    const me = () => (meId && auth.userForToken(sessionToken) ? auth.getUser(meId) : null);
 
     socket.emit("settings", publicSettings());
 
@@ -221,18 +378,239 @@ async function startServer() {
       if (typeof ack === "function") ack({ ok: true, settings: publicSettings() });
     });
 
-    // ---------------- Visitor ----------------
+    // ---------------- Sign up / sign in with a one-time code ----------------
 
-    socket.on("visitor:hello", (data: { visitorId?: unknown; name?: unknown; email?: unknown }, ack?: Function) => {
+    socket.on("auth:start", async (data: { contact?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
-      if (!isValidId(data?.visitorId)) return ack({ ok: false, error: "Invalid visitor id." });
+      const contact = parseContact(data?.contact);
+      if (!contact) return ack({ ok: false, error: "Enter a valid email address or mobile number." });
+      const issued = auth.issueCode(contact);
+      if (!issued.ok) return ack(issued);
+      if (!codeIpLimiter(ip)) {
+        auth.cancelCode(contact);
+        return ack({ ok: false, error: "Too many codes asked from this device. Try again later." });
+      }
+      try {
+        const delivery = await sendCode(contact.channel, contact.value, issued.code);
+        ack({
+          ok: true,
+          channel: contact.channel,
+          destination: contact.value,
+          delivery,
+          expiresInMs: CODE_TTL_MS,
+          resendInMs: RESEND_AFTER_MS,
+          ...(delivery === "logged" && SHOW_CODES_ON_SCREEN ? { testCode: issued.code } : {}),
+        });
+      } catch (err) {
+        console.error(`[signup] Could not send code to ${contact.value}:`, err);
+        auth.cancelCode(contact);
+        ack({
+          ok: false,
+          error:
+            contact.channel === "email"
+              ? "We couldn't send the email. Check the address and try again."
+              : "We couldn't send the SMS. Check the number and try again.",
+        });
+      }
+    });
+
+    socket.on("auth:verify", (data: { contact?: unknown; code?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!verifyLimiter(ip)) return ack({ ok: false, error: "Too many tries. Wait a few minutes." });
+      const contact = parseContact(data?.contact);
+      if (!contact) return ack({ ok: false, error: "Start again with your email or number." });
+      const res = auth.verifyCode(contact, data?.code);
+      if (!res.ok) return ack(res);
+      console.log(`[signup] ${res.isNew ? "New account" : "Signed in"}: ${contact.value}`);
+      ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
+    });
+
+    socket.on("auth:resume", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again." });
+      ack({ ok: true, user: publicUser(user), needsName: !user.name });
+    });
+
+    socket.on("auth:profile", (data: { token?: unknown; name?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again." });
       const name = cleanText(data?.name, MAX_NAME);
       if (!name) return ack({ ok: false, error: "Please enter your name." });
-      const email = cleanText(data?.email, 120) || undefined;
+      auth.setName(user.id, name);
+      const about = cleanText((data as { about?: unknown })?.about, MAX_ABOUT);
+      if (about || (data as { about?: unknown })?.about === "") auth.updateProfile(user.id, { about });
+      const convo = store.getConversation(user.id);
+      if (convo) {
+        store.upsertConversation(user.id, name, user.email, user.phone);
+        pushConversationToOwner(convo);
+      }
+      ack({ ok: true, user: publicUser(user) });
+    });
 
-      if (visitorId && visitorId !== data.visitorId) return ack({ ok: false, error: "Already signed in." });
-      const isNew = !store.getConversation(data.visitorId);
-      const convo = store.upsertConversation(data.visitorId, name, email);
+    socket.on("auth:logout", (data: { token?: unknown }) => {
+      auth.revokeToken(data?.token);
+    });
+
+    // ---------------- The app for signed-up users ----------------
+
+    socket.on("user:hello", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again.", signedOut: true });
+      if (!user.name) return ack({ ok: false, error: "Please choose your name first.", needsName: true });
+      sessionToken = data.token as string;
+      if (meId !== user.id) {
+        meId = user.id;
+        socket.join(`user:${user.id}`);
+        const wasOnline = isOnline(user.id);
+        userSockets.set(user.id, (userSockets.get(user.id) || 0) + 1);
+        if (!wasOnline) broadcastPresence(user.id);
+      }
+      ack({
+        ok: true,
+        me: { ...profileFor(user, user.id), email: user.email, phone: user.phone },
+        chats: social.chatsFor(user.id).map((c) => chatSummary(c, user.id)),
+        settings: publicSettings(),
+      });
+    });
+
+    socket.on("me:update", (data: { name?: unknown; about?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function") return;
+      const name = cleanText(data?.name, MAX_NAME);
+      const about = typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined;
+      auth.updateProfile(user.id, { name: name || undefined, about });
+      if (name) store.getConversation(user.id) && store.upsertConversation(user.id, name, user.email, user.phone);
+      ack({ ok: true, me: { ...profileFor(user, user.id), email: user.email, phone: user.phone } });
+    });
+
+    socket.on("users:search", (data: { q?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function") return;
+      if (!searchLimiter(user.id)) return ack({ ok: false, error: "Searching too fast. Wait a moment." });
+      const q = typeof data?.q === "string" ? data.q.slice(0, 80) : "";
+      ack({ ok: true, users: auth.search(q, user.id).map((u) => profileFor(u, user.id)) });
+    });
+
+    socket.on("user:get", (data: { userId?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function" || typeof data?.userId !== "string") return;
+      const target = auth.getUser(data.userId);
+      if (!target || !target.name) return ack({ ok: false, error: "This account doesn't exist anymore." });
+      ack({ ok: true, user: profileFor(target, user.id), posts: social.postsBy(target.id).map(postView) });
+    });
+
+    socket.on("user:connections", (data: { userId?: unknown; which?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function" || typeof data?.userId !== "string") return;
+      const ids = data.which === "following" ? social.followingOf(data.userId) : social.followerIds(data.userId);
+      const users = ids.map((id) => auth.getUser(id)).filter((u): u is User => !!u && !!u.name);
+      ack({ ok: true, users: users.map((u) => profileFor(u, user.id)) });
+    });
+
+    socket.on("follow:set", (data: { userId?: unknown; follow?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function" || typeof data?.userId !== "string") return;
+      const target = auth.getUser(data.userId);
+      if (!target || target.id === user.id) return ack({ ok: false, error: "You can't follow this account." });
+      const follow = !!data.follow;
+      const was = social.isFollowing(user.id, target.id);
+      social.setFollow(user.id, target.id, follow);
+      if (follow && !was) io.to(`user:${target.id}`).emit("follow:new", { user: profileFor(user, target.id) });
+      io.to(`user:${target.id}`).emit("me:counts", social.counts(target.id));
+      ack({ ok: true, user: profileFor(target, user.id), me: social.counts(user.id) });
+    });
+
+    socket.on("dm:open", (data: { userId?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function" || typeof data?.userId !== "string") return;
+      const other = auth.getUser(data.userId);
+      if (!other || other.id === user.id) return ack({ ok: false, error: "This account doesn't exist anymore." });
+      const chat = social.markRead(user.id, other.id);
+      if (chat) io.to(`user:${other.id}`).emit("dm:read", { chatId: chat.id, userId: user.id, at: chat.readAt[user.id] });
+      ack({
+        ok: true,
+        user: profileFor(other, user.id),
+        messages: chat?.messages || [],
+        otherReadAt: chat?.readAt[other.id] || 0,
+      });
+    });
+
+    socket.on("dm:read", (data: { userId?: unknown }) => {
+      const user = me();
+      if (!user || typeof data?.userId !== "string") return;
+      const chat = social.markRead(user.id, data.userId);
+      if (chat) io.to(`user:${data.userId}`).emit("dm:read", { chatId: chat.id, userId: user.id, at: chat.readAt[user.id] });
+    });
+
+    socket.on("dm:send", async (data: { userId?: unknown; text?: unknown; fileId?: unknown }, ack?: Function) => {
+      const reply = (res: object) => typeof ack === "function" && ack(res);
+      const user = me();
+      if (!user) return reply({ ok: false, error: "Please sign in again." });
+      if (!messageLimiter(socket.id)) return reply({ ok: false, error: "You're sending messages too quickly." });
+      if (typeof data?.userId !== "string") return reply({ ok: false, error: "Pick someone to chat with." });
+      const other = auth.getUser(data.userId);
+      if (!other || other.id === user.id) return reply({ ok: false, error: "This account doesn't exist anymore." });
+      const text = cleanText(data?.text, MAX_TEXT);
+      const attachment = await attachmentFrom(data?.fileId);
+      if (attachment === null) return reply({ ok: false, error: "That file is no longer available." });
+      if (!text && !attachment) return reply({ ok: false, error: "Empty message." });
+      const { chat, msg } = social.addMessage(user.id, other.id, { text, attachment });
+      io.to(`user:${other.id}`).emit("dm:new", { message: msg, chat: chatSummary(chat, other.id) });
+      socket.to(`user:${user.id}`).emit("dm:new", { message: msg, chat: chatSummary(chat, user.id) });
+      reply({ ok: true, message: msg, chat: chatSummary(chat, user.id) });
+    });
+
+    socket.on("dm:typing", (data: { userId?: unknown; isTyping?: unknown }) => {
+      const user = me();
+      if (!user || typeof data?.userId !== "string") return;
+      io.to(`user:${data.userId}`).emit("dm:typing", { userId: user.id, isTyping: !!data.isTyping });
+    });
+
+    socket.on("feed:get", (_data: unknown, ack?: Function) => {
+      const user = me();
+      if (!user || typeof ack !== "function") return;
+      ack({ ok: true, posts: social.feedFor(user.id).map(postView) });
+    });
+
+    socket.on("post:create", async (data: { text?: unknown; fileId?: unknown }, ack?: Function) => {
+      const reply = (res: object) => typeof ack === "function" && ack(res);
+      const user = me();
+      if (!user) return reply({ ok: false, error: "Please sign in again." });
+      if (!messageLimiter(socket.id)) return reply({ ok: false, error: "Slow down a little." });
+      const text = cleanText(data?.text, MAX_POST);
+      const attachment = await attachmentFrom(data?.fileId);
+      if (attachment === null) return reply({ ok: false, error: "That file is no longer available." });
+      if (attachment && attachment.kind !== "image" && attachment.kind !== "video")
+        return reply({ ok: false, error: "Status updates can have a photo or a video." });
+      if (!text && !attachment) return reply({ ok: false, error: "Write something or add a photo." });
+      const post = postView(social.addPost(user.id, text, attachment));
+      for (const id of [user.id, ...social.followerIds(user.id)]) io.to(`user:${id}`).emit("post:new", post);
+      reply({ ok: true, post });
+    });
+
+    socket.on("post:delete", (data: { postId?: unknown }, ack?: Function) => {
+      const user = me();
+      if (!user || typeof data?.postId !== "string") return;
+      const ok = social.deletePost(user.id, data.postId);
+      if (ok) io.emit("post:deleted", { postId: data.postId });
+      if (typeof ack === "function") ack({ ok });
+    });
+
+    // ---------------- Support chat with the site owner ----------------
+
+    socket.on("visitor:hello", (data: { token?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      if (!user) return ack({ ok: false, error: "Please sign in again.", signedOut: true });
+      if (!user.name) return ack({ ok: false, error: "Please choose your name first.", needsName: true });
+
+      if (visitorId && visitorId !== user.id) return ack({ ok: false, error: "Already signed in." });
+      sessionToken = data.token as string;
+      const isNew = !store.getConversation(user.id);
+      const convo = store.upsertConversation(user.id, user.name, user.email, user.phone);
 
       if (!visitorId) {
         visitorId = convo.id;
@@ -246,6 +624,7 @@ async function startServer() {
         messages: convo.messages,
         ownerLastReadAt: convo.ownerLastReadAt,
         settings: publicSettings(),
+        user: publicUser(user),
       });
       if (isNew || convo.messages.length > 0) pushConversationToOwner(convo);
     });
@@ -262,6 +641,7 @@ async function startServer() {
       const reply = (res: object) => typeof ack === "function" && ack(res);
       if (!messageLimiter(socket.id)) return reply({ ok: false, error: "You're sending messages too quickly." });
 
+      if (role === "visitor" && !auth.userForToken(sessionToken)) return reply({ ok: false, error: "Please sign in again." });
       const conversationId = role === "visitor" ? visitorId : role === "owner" ? data?.conversationId : null;
       if (!isValidId(conversationId)) return reply({ ok: false, error: "Not connected to a conversation." });
 
@@ -289,6 +669,14 @@ async function startServer() {
     });
 
     socket.on("disconnect", () => {
+      if (meId) {
+        const left = (userSockets.get(meId) || 1) - 1;
+        if (left <= 0) {
+          userSockets.delete(meId);
+          auth.touchLastSeen(meId);
+          broadcastPresence(meId);
+        } else userSockets.set(meId, left);
+      }
       if (role === "visitor" && visitorId) {
         const left = (visitorSockets.get(visitorId) || 1) - 1;
         if (left <= 0) {

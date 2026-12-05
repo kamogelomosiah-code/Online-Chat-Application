@@ -2,7 +2,7 @@ import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from 're
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
 import {
-  ArrowLeft, Bell, BellOff, Check, Inbox, Link as LinkIcon, Lock, LogOut, Mail, Search, Settings as SettingsIcon, Trash2, Volume2, VolumeX, X,
+  ArrowLeft, Bell, BellOff, Check, Inbox, Link as LinkIcon, Lock, LogOut, Mail, Phone, Search, Settings as SettingsIcon, Trash2, Volume2, VolumeX, X,
 } from 'lucide-react';
 import { createSocket, request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
@@ -139,7 +139,7 @@ export default function OwnerApp() {
     const q = query.trim().toLowerCase();
     return Object.values(conversations)
       .filter((c) => c.lastMessage) // only conversations where someone actually wrote
-      .filter((c) => !q || c.visitorName.toLowerCase().includes(q) || c.visitorEmail?.toLowerCase().includes(q) || c.lastMessage?.text.toLowerCase().includes(q))
+      .filter((c) => !q || c.visitorName.toLowerCase().includes(q) || c.visitorEmail?.toLowerCase().includes(q) || c.visitorPhone?.includes(q) || c.lastMessage?.text.toLowerCase().includes(q))
       .sort((a, b) => b.lastMessageAt - a.lastMessageAt);
   }, [conversations, query]);
 
@@ -290,6 +290,16 @@ export default function OwnerApp() {
                       <Mail size={20} />
                     </a>
                   )}
+                  {selected.visitorPhone && (
+                    <a
+                      href={`tel:${selected.visitorPhone}`}
+                      className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                      title={`Call ${selected.visitorPhone}`}
+                      aria-label={`Call ${selected.visitorPhone}`}
+                    >
+                      <Phone size={20} />
+                    </a>
+                  )}
                   <IconButton onClick={() => remove(selected.id)} title="Delete chat" danger>
                     <Trash2 size={20} />
                   </IconButton>
@@ -302,10 +312,10 @@ export default function OwnerApp() {
               typing={!!typing[selected.id]}
               otherReadAt={selected.visitorLastReadAt}
               intro={
-                selected.visitorEmail ? (
+                selected.visitorEmail || selected.visitorPhone ? (
                   <div className="flex justify-center mb-2">
                     <span className="text-[12px] text-zinc-600 dark:text-zinc-300 bg-amber-50 dark:bg-zinc-800 px-3 py-1.5 rounded-lg shadow-sm">
-                      {selected.visitorName} left their email: {selected.visitorEmail}
+                      {selected.visitorName} signed up with {selected.visitorEmail || selected.visitorPhone}
                     </span>
                   </div>
                 ) : null

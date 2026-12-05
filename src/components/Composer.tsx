@@ -4,8 +4,22 @@ import { Mic, Paperclip, Send, Smile, Square } from 'lucide-react';
 const EMOJIS = '😀 😂 😊 😍 🥰 😘 😎 🤔 😅 😭 😢 😡 😴 🤗 🙄 😇 👍 👎 👏 🙏 💪 👋 🤝 ✌️ ❤️ 💜 💙 🔥 ✨ 🎉 🎂 🎁 ✅ ❌ ⭐ 💯 📷 📞 ☕ 🌹'.split(' ');
 import { MAX_UPLOAD_BYTES, readFileAsDataUrl } from '../lib/utils';
 
+export interface ComposerBody {
+  text?: string;
+  /** Data URL (support chat only). */
+  image?: string;
+  audio?: string;
+  /** An uploaded file (direct chats). */
+  fileId?: string;
+}
+
 interface ComposerProps {
-  onSend: (body: { text?: string; image?: string; audio?: string }) => Promise<boolean>;
+  onSend: (body: ComposerBody) => Promise<boolean>;
+  /**
+   * When given, photos, voice notes and any document are uploaded first and
+   * sent as a file id. Without it only photos (as data URLs) can be shared.
+   */
+  onUpload?: (file: Blob, name: string) => Promise<string>;
   onTyping?: (isTyping: boolean) => void;
   placeholder?: string;
   disabled?: boolean;
@@ -13,7 +27,7 @@ interface ComposerProps {
   resetKey?: string;
 }
 
-export function Composer({ onSend, onTyping, placeholder = 'Write a message…', disabled, resetKey }: ComposerProps) {
+export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a message…', disabled, resetKey }: ComposerProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -57,7 +71,7 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
     typingTimer.current = window.setTimeout(stopTyping, 2000);
   };
 
-  const send = async (body: { text?: string; image?: string; audio?: string }) => {
+  const send = async (body: ComposerBody) => {
     setError(null);
     setSending(true);
     const ok = await onSend(body);
@@ -99,9 +113,24 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
     const file = e.target.files?.[0];
     e.target.value = '';
     if (!file) return;
+    if (onUpload) return sendUpload(file, file.name);
     if (!file.type.startsWith('image/')) return setError('Only images can be shared.');
     if (file.size > MAX_UPLOAD_BYTES) return setError('That image is larger than 3 MB.');
     send({ image: await readFileAsDataUrl(file) });
+  };
+
+  const sendUpload = async (file: Blob, name: string) => {
+    if (!onUpload) return;
+    setError(null);
+    setSending(true);
+    try {
+      const fileId = await onUpload(file, name);
+      setSending(false);
+      await send({ fileId });
+    } catch (err) {
+      setSending(false);
+      setError((err as Error).message);
+    }
   };
 
   const toggleRecording = async () => {
@@ -118,6 +147,7 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
       recorder.onstop = async () => {
         stream.getTracks().forEach((t) => t.stop());
         const blob = new Blob(chunks, { type: recorder.mimeType || 'audio/webm' });
+        if (onUpload) return sendUpload(blob, `Voice note ${new Date().toLocaleString()}.webm`);
         if (blob.size > MAX_UPLOAD_BYTES) return setError('That voice note is too long.');
         send({ audio: await readFileAsDataUrl(blob) });
       };
@@ -137,6 +167,7 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
   return (
     <div className="relative shrink-0 bg-panel px-2 sm:px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
       {error && <p className="text-xs text-rose-500 mb-1.5 px-2">{error}</p>}
+      {sending && onUpload && <p className="text-xs text-zinc-500 mb-1.5 px-2">Sending…</p>}
       {emojiOpen && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setEmojiOpen(false)} />
@@ -150,11 +181,11 @@ export function Composer({ onSend, onTyping, placeholder = 'Write a message…',
         </>
       )}
       <div className="flex items-end gap-1 sm:gap-2">
-        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={handleFile} />
+        <input ref={fileRef} type="file" accept={onUpload ? undefined : 'image/*'} className="hidden" onChange={handleFile} />
         <button type="button" className={iconBtn} onClick={() => setEmojiOpen(!emojiOpen)} disabled={disabled || recording} title="Emoji" aria-label="Emoji">
           <Smile size={24} />
         </button>
-        <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title="Send a photo" aria-label="Send a photo">
+        <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title={onUpload ? 'Send a photo, video or document' : 'Send a photo'} aria-label={onUpload ? 'Attach a file' : 'Send a photo'}>
           <Paperclip size={22} />
         </button>
         <div className="flex-1 min-w-0 rounded-3xl bg-white dark:bg-zinc-800 my-0.5">

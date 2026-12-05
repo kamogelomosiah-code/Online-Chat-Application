@@ -1,14 +1,31 @@
 # Realtime Chat
 
-A real-time chat for your website: visitors start a conversation, and you answer them live from a private inbox. Built with React, TypeScript, Express, and Socket.IO. The browser client and server communicate over Socket.IO for live messaging. Built in [Google AI Studio](https://ai.studio/apps/b18a3770-12a6-4703-990c-34c43d026c8a). Suggested GitHub name: `realtime-chat-app`.
+A real-time messenger: people sign up with their phone number or email (we send them a one-time code), find each other by name, number or email, chat one-to-one with text, photos, videos, voice notes and documents, follow each other and post status updates. There's also a support chat with you, answered from a private inbox. Built with React, TypeScript, Express, and Socket.IO. The browser client and server communicate over Socket.IO for live messaging. Built in [Google AI Studio](https://ai.studio/apps/b18a3770-12a6-4703-990c-34c43d026c8a). Suggested GitHub name: `realtime-chat-app`.
 
 ## How it works
 
-- **Visitors** open the site (`/`), enter their name (email is optional) and chat with you live. Their conversation is remembered on their device, so they can come back to it later.
+- **Chats**: find anyone on the platform in the **People** tab (by name, full phone number or email) and message them. Typing, online / last seen, and read ticks work like you'd expect. Share photos, videos, voice notes and any document (up to 16 MB, set with `MAX_FILE_MB`).
+- **Follow and Updates**: follow people from their profile or from People. The **Updates** tab shows status posts (text plus a photo or video) from you and everyone you follow. Profiles show followers, following and posts.
+- **Users** open the site (`/`) and sign up with a mobile number or email. We send a 6-digit code there; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
 - **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
 - Conversations are saved to `data/chat-store.json` (or `CHAT_DATA_FILE`), so they survive a restart.
+
+### Sending the sign-up codes (email and SMS)
+
+Without any of the settings below the site runs in **test mode**: the code is shown on the sign-up screen (and written to the server log). That means anyone can sign up with any number, so set up a real service before launching, or set `SHOW_CODES_ON_SCREEN=false` to only log the code.
+
+| Service | What to set | Good for |
+| --- | --- | --- |
+| Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
+| Resend | `RESEND_API_KEY`, `EMAIL_FROM` | Email from your own domain |
+| SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
+| Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | SMS worldwide |
+
+Codes expire after 10 minutes, allow 5 wrong tries, can be resent after 30 seconds, and each number or email can get at most 5 codes an hour (SMS costs money, so this stops abuse).
+
+Accounts, chats between users, follows, posts and shared files are saved in MongoDB when `MONGODB_URI` is set (a free [MongoDB Atlas](https://www.mongodb.com/cloud/atlas) cluster holds 512 MB, files included). Otherwise they go to `data/accounts.json`, `data/social.json` and `data/uploads/` on the server's disk, which hosts like Render's free plan wipe on every restart.
 
 ### Owner settings
 
@@ -58,9 +75,17 @@ React · TypeScript · Vite · Express · Socket.IO
 
 ## Project layout
 
-- `src/VisitorChat.tsx` — the visitor chat page (`/`)
+- `src/SignUp.tsx` — sign up: phone or email, 6-digit code, profile name
+- `src/VisitorChat.tsx` — `/`: sign up, then the messenger
+- `src/MainApp.tsx` — the messenger: Chats, Updates and People tabs, chats, profiles
+- `src/app/` — feed, people search, profile screens
 - `src/OwnerApp.tsx` — owner sign in and inbox (`/admin`)
 - `src/components/` — shared avatar, message list and message composer
 - `server.ts` — Express + Socket.IO server
 - `server/store.ts` — saves conversations, settings and owner sessions to a JSON file
+- `server/auth.ts` — accounts, one-time codes and sign-in sessions
+- `server/notify.ts` — sends codes by email (Gmail/SMTP, Resend) or SMS (SMSPortal, Twilio)
+- `server/persist.ts` — saves accounts, chats and posts to MongoDB or a JSON file
+- `server/social.ts` — chats between users, follows, status posts
+- `server/files.ts` — shared files, in MongoDB (GridFS) or on disk
 - `index.html` — frontend entry document
