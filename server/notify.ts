@@ -28,10 +28,11 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 export type Channel = "email" | "sms";
 
 export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | null {
+  // MasterAPI comes first: when it is linked, it emails the codes (from your Gmail, set up on MasterAPI).
+  if (masterApiConfig() && env("MASTERAPI_EMAIL_CODES") !== "false") return "masterapi";
   if (env("RESEND_API_KEY") && env("EMAIL_FROM")) return "resend";
   if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
   if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
-  if (masterApiConfig() && env("MASTERAPI_EMAIL_CODES") !== "false") return "masterapi";
   return null;
 }
 
