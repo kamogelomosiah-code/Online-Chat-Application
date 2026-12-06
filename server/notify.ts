@@ -2,8 +2,8 @@
  * Sends sign-up codes by email or SMS.
  *
  * Which service is used depends on the settings (environment variables) on the
- * host. When none are set, the code is written to the server log instead, so
- * the sign-up flow can be tried without any accounts.
+ * host. If no email service is configured, verification codes are not exposed
+ * in the browser or written to application logs.
  *
  * Email (first one that is set up wins):
  *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com), needs your own domain
@@ -37,9 +37,16 @@ export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | nul
   return null;
 }
 
+function directEmailProvider(): "resend" | "brevo" | "smtp" | null {
+  if (env("RESEND_API_KEY")) return "resend";
+  if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
+  if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
+  return null;
+}
+
 /**
  * Asks MasterAPI to email a code. Returns false when MasterAPI has no email
- * set up (the caller then falls back to test mode).
+ * set up (the caller will reject the verification request).
  */
 export async function sendMasterApiCode(to: string): Promise<boolean> {
   try {
@@ -47,7 +54,7 @@ export async function sendMasterApiCode(to: string): Promise<boolean> {
     return true;
   } catch (err) {
     if (err instanceof MasterApiError && err.status === 503) {
-      console.log(`[signup] MasterAPI has no email set up yet (${err.message}). Using test mode.`);
+      console.log(`[signup] MasterAPI email delivery is unavailable (${err.message}).`);
       return false;
     }
     throw err;
@@ -70,7 +77,7 @@ export function providerFor(channel: Channel) {
 }
 
 export function describeProviders() {
-  return { email: emailProvider() || "log only", sms: smsProvider() || "log only" };
+  return { email: emailProvider() || "not configured", sms: smsProvider() || "not configured" };
 }
 
 function codeText(code: string) {
@@ -85,9 +92,6 @@ async function check(res: Response, service: string) {
 
 // ---------------- Email ----------------
 
-/** The email service is set up but can't reach this person yet (e.g. Resend without a verified domain). */
-class EmailNotReadyError extends Error {}
-
 async function sendEmail(to: string, code: string) {
   const subject = `${code} is your ${APP_NAME()} code`;
   const text = codeText(code);
@@ -97,8 +101,8 @@ async function sendEmail(to: string, code: string) {
   <p style="color:#888;font-size:13px">It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>
 </div>`;
 
-  const provider = emailProvider();
-  if (provider === "masterapi") throw new Error("MasterAPI codes are sent with sendMasterApiCode");
+  const provider = directEmailProvider();
+  if (!provider) throw new Error("No direct email service is configured");
   if (provider === "resend") {
     await check(
       await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
@@ -107,11 +111,7 @@ async function sendEmail(to: string, code: string) {
         body: JSON.stringify({ from: env("EMAIL_FROM") || `${APP_NAME()} <onboarding@resend.dev>`, to: [to], subject, text, html }),
       }),
       "Resend",
-    ).catch((err: Error) => {
-      // Until a domain is verified, Resend only delivers to the account owner's own email.
-      if (/verify a domain|domain is not verified|testing emails/i.test(err.message)) throw new EmailNotReadyError(err.message);
-      throw err;
-    });
+    );
     return;
   }
   if (provider === "brevo") {
@@ -142,6 +142,47 @@ async function sendEmail(to: string, code: string) {
     return;
   }
   throw new Error("No email service set up");
+}
+
+export async function sendPasswordResetEmail(to: string, resetUrl: string) {
+  const appName = APP_NAME();
+  const subject = `Reset your ${appName} password`;
+  const text = `Use this link to reset your ${appName} password. It expires in 30 minutes:\n\n${resetUrl}\n\nIf you didn't request a reset, you can ignore this email.`;
+  const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
+  <p>We received a request to reset your ${appName} password.</p>
+  <p><a href="${resetUrl}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:white;text-decoration:none;border-radius:8px">Reset password</a></p>
+  <p style="color:#777;font-size:13px">This link expires in 30 minutes. If you didn't request a reset, you can ignore this email.</p>
+</div>`;
+  const provider = directEmailProvider();
+  if (!provider) throw new Error("No direct email service is configured for password reset");
+  if (provider === "resend") {
+    await check(await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: env("EMAIL_FROM") || `${appName} <onboarding@resend.dev>`, to: [to], subject, text, html }),
+    }), "Resend");
+    return;
+  }
+  if (provider === "brevo") {
+    const from = env("EMAIL_FROM");
+    const match = from.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    const sender = match ? { name: match[1].replace(/^"|"$/g, "") || appName, email: match[2] } : { name: appName, email: from };
+    await check(await fetch(env("BREVO_API_URL") || "https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": env("BREVO_API_KEY"), "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text, htmlContent: html }),
+    }), "Brevo");
+    return;
+  }
+  const nodemailer = await import("nodemailer");
+  const port = Number(env("SMTP_PORT")) || 465;
+  const transport = nodemailer.createTransport({
+    host: env("SMTP_HOST"),
+    port,
+    secure: port === 465,
+    auth: { user: env("SMTP_USER"), pass: env("SMTP_PASS") },
+  });
+  await transport.sendMail({ from: env("EMAIL_FROM") || `${appName} <${env("SMTP_USER")}>`, to, subject, text, html });
 }
 
 // ---------------- SMS ----------------
@@ -199,22 +240,14 @@ async function sendSms(to: string, code: string) {
 }
 
 /**
- * Sends the code. Returns "sent" when a real email/SMS went out, or "logged"
- * when no service is set up and the code was only written to the server log.
+ * Sends the code. Never logs or returns a code when delivery is unavailable.
  */
-export async function sendCode(channel: Channel, to: string, code: string): Promise<"sent" | "logged"> {
+export async function sendCode(channel: Channel, to: string, code: string): Promise<"sent"> {
   if (!providerFor(channel)) {
-    console.log(`[signup] No ${channel === "email" ? "email" : "SMS"} service set up. Code for ${to}: ${code}`);
-    return "logged";
+    throw new Error(`No ${channel === "email" ? "email" : "SMS"} service is configured`);
   }
   if (channel === "email") {
-    try {
-      await sendEmail(to, code);
-    } catch (err) {
-      if (!(err instanceof EmailNotReadyError)) throw err;
-      console.log(`[signup] Resend can't email ${to} yet (verify a domain in Resend). Test mode. Code: ${code}`);
-      return "logged";
-    }
+    await sendEmail(to, code);
   }
   else await sendSms(to, code);
   return "sent";

@@ -1,38 +1,37 @@
 import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowLeft, KeyRound, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
 import { request } from './lib/socket';
 import { Ack, UserProfile } from './types';
 import { Avatar } from './components/Avatar';
 
-type Step = 'contact' | 'code' | 'name';
+type Step = 'login' | 'contact' | 'code' | 'password' | 'name' | 'forgot' | 'reset';
 
 interface StartResponse extends Ack {
   channel: 'email' | 'sms';
   destination: string;
-  delivery: 'sent' | 'logged';
+  delivery: 'sent';
   resendInMs: number;
   retryInMs?: number;
-  testCode?: string;
 }
 
 interface VerifyResponse extends Ack {
   token: string;
   user: UserProfile;
   needsName: boolean;
+  needsPassword: boolean;
 }
 
 const field =
   'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
 const primaryButton =
   'w-full mt-2 rounded-2xl bg-accent hover:bg-accent-hover text-white font-medium py-3 transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+const secondaryLink = 'text-accent font-medium hover:underline cursor-pointer disabled:opacity-50';
 
 /**
- * Sign up (or sign back in) in three steps:
- *   1. type an email address or mobile number
- *   2. type the 6-digit code we sent there
- *   3. pick the name other people will see (new accounts only)
+ * New accounts verify their email, set a password, then choose a profile name.
+ * Returning users sign in with their email and password.
  */
 export function SignUp({
   socket,
@@ -44,23 +43,27 @@ export function SignUp({
   socket: Socket | null;
   connected: boolean;
   appName: string;
-  /** Set when the person verified before but has not picked a name yet. */
   pendingToken?: string | null;
   onSignedIn: (token: string, user: UserProfile, needsName: boolean) => void;
 }) {
-  const [step, setStep] = useState<Step>(pendingToken ? 'name' : 'contact');
-  const [contact, setContact] = useState('');
+  const resetFromUrl = new URLSearchParams(window.location.search).get('reset');
+  const [step, setStep] = useState<Step>(pendingToken ? 'name' : resetFromUrl ? 'reset' : 'login');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [sent, setSent] = useState<StartResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
+  const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resendAt, setResendAt] = useState(0);
   const [token, setToken] = useState<string | null>(pendingToken || null);
+  const [resetToken] = useState<string | null>(resetFromUrl);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     if (step !== 'code') return;
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
   }, [step]);
 
   useEffect(() => {
@@ -72,24 +75,24 @@ export function SignUp({
 
   const sendCode = async (e?: FormEvent) => {
     e?.preventDefault();
-    if (!socket || !contact.trim()) return;
+    if (!socket || !email.trim()) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await request<StartResponse>(socket, 'auth:start', { contact: contact.trim() });
+      const res = await request<StartResponse>(socket, 'auth:start', { contact: email.trim() });
       if (!res.ok) {
-        if (res.retryInMs) setResendAt(Date.now() + res.retryInMs);
-        setError(res.error || 'Could not send the code.');
-        // We sent a code a moment ago (maybe before a sign-out): let them type it.
         if (res.retryInMs) {
-          setSent((prev) =>
-            prev && prev.destination === contact.trim()
-              ? prev
-              : { ok: true, channel: 'email', destination: contact.trim(), delivery: 'sent', resendInMs: res.retryInMs! },
+          setResendAt(Date.now() + res.retryInMs);
+          setSent((previous) =>
+            previous?.destination === email.trim()
+              ? previous
+              : { ok: true, channel: 'email', destination: email.trim(), delivery: 'sent', resendInMs: res.retryInMs! },
           );
-          setError('We sent you a code a moment ago. Enter it below.');
           setStep('code');
+          return;
         }
+        setError(res.error || 'Could not send the verification code.');
         return;
       }
       setSent(res);
@@ -103,7 +106,7 @@ export function SignUp({
   };
 
   const verify = async (code: string) => {
-    if (!socket || !sent) return;
+    if (!socket || !sent) return false;
     setBusy(true);
     setError(null);
     try {
@@ -112,13 +115,120 @@ export function SignUp({
         setError(res.error || 'That code is not right.');
         return false;
       }
-      setToken(res.token);
-      onSignedIn(res.token, res.user, res.needsName);
-      if (res.needsName) setStep('name');
+      setEmail(res.user.email || sent.destination);
+      if (res.needsPassword) {
+        setToken(res.token);
+        setStep('password');
+      } else {
+        onSignedIn(res.token, res.user, res.needsName);
+        if (res.needsName) setStep('name');
+      }
       return true;
     } catch (err) {
       setError((err as Error).message);
       return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const login = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { token: string; user: UserProfile; needsName: boolean }>(socket, 'auth:login', {
+        email: email.trim(),
+        password,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Could not sign in.');
+        return;
+      }
+      onSignedIn(res.token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket || !token) return;
+    if (password.length < 8 || password.length > 128) {
+      setError('Use a password between 8 and 128 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Those passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { user: UserProfile; needsName: boolean }>(socket, 'auth:set-password', { token, password });
+      if (!res.ok) {
+        setError(res.error || 'Could not save your password.');
+        return;
+      }
+      onSignedIn(token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const requestReset = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await request<Ack & { message?: string }>(socket, 'auth:forgot', { email: email.trim() });
+      if (!res.ok) {
+        setError(res.error || 'Could not request a password reset.');
+        return;
+      }
+      setNotice(res.message || 'If an account exists for that email, a reset link will be sent.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const resetPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket || !resetToken) return;
+    if (password.length < 8 || password.length > 128) {
+      setError('Use a password between 8 and 128 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Those passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack>(socket, 'auth:reset-password', { token: resetToken, password });
+      if (!res.ok) {
+        setError(res.error || 'This reset link is no longer valid.');
+        return;
+      }
+      window.history.replaceState({}, '', window.location.pathname);
+      setPassword('');
+      setConfirmPassword('');
+      setNotice('Your password has been reset. Sign in with your new password.');
+      setStep('login');
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -139,9 +249,10 @@ export function SignUp({
     }
   };
 
-  const back = () => {
+  const changeStep = (next: Step) => {
     setError(null);
-    setStep('contact');
+    setNotice(null);
+    setStep(next);
   };
 
   return (
@@ -154,85 +265,126 @@ export function SignUp({
           exit={{ opacity: 0, x: -24 }}
           transition={{ duration: 0.18 }}
         >
-          {step === 'contact' && (
+          {step === 'login' && (
             <>
-              <StepIcon>
-                <MessageCircle size={28} />
-              </StepIcon>
+              <StepIcon><LockKeyhole size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">
-                Sign up with your email address. We'll email you a 6-digit code to check it's really you.
-              </p>
-
-              <form onSubmit={sendCode} className="space-y-3">
+              <p className="text-zinc-500 mb-6 leading-relaxed">Sign in with your email and password.</p>
+              <form onSubmit={login} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
                 <label className="block">
-                  <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
-                  <input
-                    className={field}
-                    type="email"
-                    inputMode="email"
-                    autoComplete="email"
-                    value={contact}
-                    onChange={(e) => setContact(e.target.value)}
-                    placeholder="you@example.com"
-                    maxLength={120}
-                    autoFocus
-                  />
+                  <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
+                  <input className={field} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
                 </label>
+                {notice && <p className="text-sm text-emerald-600">{notice}</p>}
                 {error && <p className="text-sm text-rose-500">{error}</p>}
-                <button type="submit" disabled={!contact.trim() || busy || !connected} className={primaryButton}>
-                  {!connected ? 'Connecting…' : busy ? 'Sending…' : 'Send me a code'}
+                <button type="submit" disabled={!email.trim() || !password || busy || !connected} className={primaryButton}>
+                  {!connected ? 'Connecting…' : busy ? 'Signing in…' : 'Sign in'}
                 </button>
               </form>
-              <p className="text-xs text-zinc-400 mt-6 text-center leading-relaxed">
-                Already have an account? Use the same email and you'll be signed back in. Each email can have one account.
-              </p>
-              <a href="/admin" className="block text-xs text-zinc-400 hover:text-accent mt-3 text-center">
-                Are you the owner? Sign in to your inbox
-              </a>
+              <div className="flex justify-between text-sm mt-5">
+                <button type="button" className={secondaryLink} onClick={() => changeStep('contact')}>Create an account</button>
+                <button type="button" className={secondaryLink} onClick={() => changeStep('forgot')}>Forgot password?</button>
+              </div>
+              <OwnerLink />
+            </>
+          )}
+
+          {step === 'contact' && (
+            <>
+              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Back to sign in
+              </button>
+              <StepIcon><MessageCircle size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Create your account</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">We'll email you a 6-digit code to verify your address, then you'll set a password.</p>
+              <form onSubmit={sendCode} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
+                  {!connected ? 'Connecting…' : busy ? 'Sending…' : 'Send verification code'}
+                </button>
+              </form>
+              <OwnerLink />
             </>
           )}
 
           {step === 'code' && sent && (
             <>
-              <button onClick={back} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
-                <ArrowLeft size={16} /> Change {sent.channel === 'sms' ? 'number' : 'email'}
+              <button onClick={() => changeStep('contact')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Change email
               </button>
-              <StepIcon>
-                <ShieldCheck size={28} />
-              </StepIcon>
+              <StepIcon><ShieldCheck size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Enter your code</h2>
               <p className="text-zinc-500 mb-6 leading-relaxed">
-                {sent.delivery === 'sent' ? (
-                  <>
-                    We emailed a 6-digit code to{' '}
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>. Check your spam folder if it's
-                    not in your inbox.
-                  </>
-                ) : (
-                  <>
-                    {sent.channel === 'sms' ? 'SMS' : 'Email'} sending isn't set up on this site yet, so the code for{' '}
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span> was written to the
-                    server log.
-                  </>
-                )}
+                We emailed a 6-digit code to <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>.
+                Check your spam folder if it's not in your inbox.
               </p>
-              {sent.testCode && (
-                <p className="mb-4 text-sm rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 px-3 py-2">
-                  Test mode: your code is <span className="font-semibold tracking-widest">{sent.testCode}</span>
-                </p>
-              )}
               <CodeInput key={sent.destination + resendAt} disabled={busy} onComplete={verify} />
               {error && <p className="text-sm text-rose-500 mt-3">{error}</p>}
               <div className="mt-6 text-sm text-center text-zinc-500">
                 {resendAt > now ? (
                   <>Didn't get it? You can ask again in {Math.max(1, Math.round((resendAt - now) / 1000))}s</>
                 ) : (
-                  <button onClick={() => sendCode()} disabled={busy} className="text-accent font-medium hover:underline cursor-pointer disabled:opacity-50">
-                    Send a new code
-                  </button>
+                  <button onClick={() => sendCode()} disabled={busy} className={`${secondaryLink} disabled:opacity-50`}>Send a new code</button>
                 )}
               </div>
+            </>
+          )}
+
+          {step === 'password' && (
+            <>
+              <StepIcon><KeyRound size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Set your password</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Your email is verified. Choose a password to secure your account.</p>
+              <form onSubmit={savePassword} className="space-y-3">
+                <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!password || !confirmPassword || busy} className={primaryButton}>
+                  {busy ? 'Saving…' : 'Set password'}
+                </button>
+              </form>
+            </>
+          )}
+
+          {step === 'forgot' && (
+            <>
+              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Back to sign in
+              </button>
+              <StepIcon><Mail size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Forgot your password?</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your account email and we'll send a password reset link.</p>
+              <form onSubmit={requestReset} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
+                {notice && <p className="text-sm text-emerald-600">{notice}</p>}
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
+                  {busy ? 'Sending…' : 'Send reset link'}
+                </button>
+              </form>
+            </>
+          )}
+
+          {step === 'reset' && (
+            <>
+              <StepIcon><KeyRound size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Choose a new password</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Reset links expire after 30 minutes and can only be used once.</p>
+              {resetToken ? (
+                <form onSubmit={resetPassword} className="space-y-3">
+                  <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
+                  {error && <p className="text-sm text-rose-500">{error}</p>}
+                  <button type="submit" disabled={!password || !confirmPassword || busy || !connected} className={primaryButton}>
+                    {busy ? 'Updating…' : 'Reset password'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <p className="text-sm text-rose-500">This reset link is missing or invalid.</p>
+                  <button onClick={() => changeStep('forgot')} className={primaryButton}>Request another link</button>
+                </>
+              )}
             </>
           )}
 
@@ -240,6 +392,59 @@ export function SignUp({
         </motion.div>
       </AnimatePresence>
     </div>
+  );
+}
+
+function EmailField({ email, setEmail }: { email: string; setEmail: (value: string) => void }) {
+  return (
+    <label className="block">
+      <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
+      <input
+        className={field}
+        type="email"
+        inputMode="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="you@example.com"
+        maxLength={120}
+        autoFocus
+      />
+    </label>
+  );
+}
+
+function PasswordFields({
+  password,
+  setPassword,
+  confirmPassword,
+  setConfirmPassword,
+}: {
+  password: string;
+  setPassword: (value: string) => void;
+  confirmPassword: string;
+  setConfirmPassword: (value: string) => void;
+}) {
+  return (
+    <>
+      <label className="block">
+        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
+        <input className={field} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} maxLength={128} autoFocus />
+        <span className="text-xs text-zinc-400 mt-1 block">At least 8 characters.</span>
+      </label>
+      <label className="block">
+        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Confirm password</span>
+        <input className={field} type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} maxLength={128} />
+      </label>
+    </>
+  );
+}
+
+function OwnerLink() {
+  return (
+    <a href="/admin" className="block text-xs text-zinc-400 hover:text-accent mt-6 text-center">
+      Are you the owner? Sign in to your inbox
+    </a>
   );
 }
 
@@ -258,7 +463,7 @@ function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Pro
 
   const fill = async (next: string[]) => {
     setDigits(next);
-    if (next.every((d) => d)) {
+    if (next.every((digit) => digit)) {
       const ok = await onComplete(next.join(''));
       if (!ok) {
         setDigits(Array(6).fill(''));
@@ -270,9 +475,8 @@ function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Pro
   const setAt = (i: number, value: string) => {
     const clean = value.replace(/\D/g, '');
     if (clean.length > 1) {
-      // Pasted or auto-filled several digits at once.
       const next = [...digits];
-      clean.slice(0, 6 - i).split('').forEach((d, k) => (next[i + k] = d));
+      clean.slice(0, 6 - i).split('').forEach((digit, k) => (next[i + k] = digit));
       refs.current[Math.min(i + clean.length, 5)]?.focus();
       return fill(next);
     }
@@ -295,13 +499,11 @@ function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Pro
 
   return (
     <div className="flex justify-between gap-2" aria-label="6-digit code">
-      {digits.map((d, i) => (
+      {digits.map((digit, i) => (
         <input
           key={i}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          value={d}
+          ref={(el) => { refs.current[i] = el; }}
+          value={digit}
           onChange={(e) => setAt(i, e.target.value)}
           onKeyDown={(e) => onKey(i, e)}
           onPaste={(e) => onPaste(i, e)}
@@ -333,7 +535,7 @@ function NameStep({ busy, error, onSave }: { busy: boolean; error: string | null
           </div>
         )}
       </div>
-      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">You're verified!</h2>
+      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Your account is ready</h2>
       <p className="text-zinc-500 mb-6 leading-relaxed">Last step: what name should people see when you chat?</p>
       <form onSubmit={submit} className="space-y-3">
         <label className="block">

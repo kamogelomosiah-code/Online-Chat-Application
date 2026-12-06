@@ -5,9 +5,9 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
-import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
+import { AuthStore, CODE_TTL_MS, MIN_PASSWORD_LENGTH, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
-import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode } from "./server/notify";
+import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode, sendPasswordResetEmail } from "./server/notify";
 import { SocialStore, DirectChat, Attachment, Post as SocialPost } from "./server/social";
 import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
@@ -21,10 +21,6 @@ const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || (process.env.MASTERAPI_UR
 const MAX_ABOUT = 140;
 const MAX_POST = 5000;
 const MAX_TITLE = 120;
-// Test ("dummy") mode: while no email/SMS service is set up, the sign-up code is
-// shown on screen. Set SHOW_CODES_ON_SCREEN=false to only write it to the log.
-const SHOW_CODES_ON_SCREEN = process.env.SHOW_CODES_ON_SCREEN !== "false";
-
 const MAX_TEXT = 4000;
 const MAX_NAME = 40;
 const MAX_ATTACHMENT_CHARS = 4_000_000; // ~3 MB file once base64 encoded
@@ -123,10 +119,13 @@ async function startServer() {
   });
 
   const loginLimiter = makeLimiter(5, 60_000);
+  const userLoginLimiter = makeLimiter(5, 60_000);
   const messageLimiter = makeLimiter(20, 10_000);
   // Codes cost money (SMS) and can be abused, so limit them per device/IP.
   const codeIpLimiter = makeLimiter(10, 3_600_000);
   const verifyLimiter = makeLimiter(20, 10 * 60_000);
+  const resetIpLimiter = makeLimiter(5, 60 * 60_000);
+  const resetEmailLimiter = makeLimiter(3, 60 * 60_000);
   const uploadLimiter = makeLimiter(30, 60_000);
   const searchLimiter = makeLimiter(60, 60_000);
 
@@ -385,7 +384,7 @@ async function startServer() {
       if (typeof ack === "function") ack({ ok: true, settings: publicSettings() });
     });
 
-    // ---------------- Sign up / sign in with a one-time code ----------------
+    // ---------------- Sign up with a one-time email code ----------------
 
     socket.on("auth:start", async (data: { contact?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
@@ -401,12 +400,12 @@ async function startServer() {
         return ack({ ok: false, error: "Too many codes asked from this device. Try again later." });
       }
       try {
-        let delivery: "sent" | "logged";
+        let delivery: "sent";
         if (contact.channel === "email" && emailProvider() === "masterapi") {
           const sent = await sendMasterApiCode(contact.value);
-          if (sent) auth.markExternal(contact);
-          else console.log(`[signup] Test mode. Code for ${contact.value}: ${issued.code}`);
-          delivery = sent ? "sent" : "logged";
+          if (!sent) throw new Error("MasterAPI email delivery is unavailable");
+          auth.markExternal(contact);
+          delivery = "sent";
         } else {
           delivery = await sendCode(contact.channel, contact.value, issued.code);
         }
@@ -417,17 +416,14 @@ async function startServer() {
           delivery,
           expiresInMs: CODE_TTL_MS,
           resendInMs: RESEND_AFTER_MS,
-          ...(delivery === "logged" && SHOW_CODES_ON_SCREEN ? { testCode: issued.code } : {}),
         });
       } catch (err) {
-        console.error(`[signup] Could not send code to ${contact.value}:`, err);
+        console.error("[signup] Could not send verification code:", err);
         auth.cancelCode(contact);
         ack({
           ok: false,
           error:
-            contact.channel === "email"
-              ? "We couldn't send the email. Check the address and try again."
-              : "We couldn't send the SMS. Check the number and try again.",
+            "We couldn't send the verification code right now. Please try again later.",
         });
       }
     });
@@ -444,17 +440,83 @@ async function startServer() {
         if (!auth.noteExternalTry(contact)) return ack({ ok: false, error: "Too many wrong tries. Ask for a new code." });
         try {
           const check = await checkMasterApiCode(contact.value, code);
-          res = check.valid ? auth.completeVerification(contact) : { ok: false, error: check.reason === "Wrong code" ? "That code is not right." : check.reason || "That code is not right." };
+          res = check.valid ? auth.completeVerification(contact, ip) : { ok: false, error: check.reason === "Wrong code" ? "That code is not right." : check.reason || "That code is not right." };
         } catch (err) {
           console.error("[signup] MasterAPI could not check the code:", err);
           return ack({ ok: false, error: "We couldn't check the code just now. Try again in a moment." });
         }
       } else {
-        res = auth.verifyCode(contact, data?.code);
+        res = auth.verifyCode(contact, data?.code, ip);
       }
       if (!res.ok) return ack(res);
-      console.log(`[signup] ${res.isNew ? "New account" : "Signed in"}: ${contact.value}`);
-      ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
+      if (auth.hasPassword(res.user.id)) {
+        auth.revokeToken(res.token);
+        return ack({ ok: false, error: "This account already has a password. Sign in or use Forgot password." });
+      }
+      console.log(`[signup] Verified email: ${contact.value}`);
+      ack({
+        ok: true,
+        token: res.token,
+        user: publicUser(res.user),
+        needsName: !res.user.name,
+        needsPassword: !auth.hasPassword(res.user.id),
+      });
+    });
+
+    socket.on("auth:login", (data: { email?: unknown; password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      if (!userLoginLimiter(ip)) return ack({ ok: false, error: "Too many sign-in attempts. Wait a minute and try again." });
+      const contact = parseContact(data?.email);
+      const password = typeof data?.password === "string" ? data.password : "";
+      if (!contact || contact.channel !== "email" || !password) return ack({ ok: false, error: "Email or password is incorrect." });
+      const result = auth.login(contact.value, password, ip);
+      if (!result) return ack({ ok: false, error: "Email or password is incorrect." });
+      ack({ ok: true, token: result.token, user: publicUser(result.user), needsName: !result.user.name });
+    });
+
+    socket.on("auth:set-password", (data: { token?: unknown; password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const user = auth.userForToken(data?.token);
+      const password = typeof data?.password === "string" ? data.password : "";
+      if (!user) return ack({ ok: false, error: "Please verify your email again." });
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > 128)
+        return ack({ ok: false, error: `Use a password between ${MIN_PASSWORD_LENGTH} and 128 characters.` });
+      const updated = auth.setPassword(user.id, password);
+      if (!updated) return ack({ ok: false, error: "A password is already set. Use forgot password to change it." });
+      ack({ ok: true, user: publicUser(updated), needsName: !updated.name });
+    });
+
+    socket.on("auth:forgot", async (data: { email?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const contact = parseContact(data?.email);
+      if (!contact || contact.channel !== "email") return ack({ ok: false, error: "Enter a valid email address." });
+      if (!resetIpLimiter(ip) || !resetEmailLimiter(contact.value))
+        return ack({ ok: false, error: "Too many reset requests. Try again later." });
+      const token = auth.issuePasswordReset(contact.value);
+      if (!token) return ack({ ok: true, message: "If an account exists for that email, a reset link will be sent." });
+      try {
+        const baseUrl = process.env.APP_URL;
+        if (!baseUrl) throw new Error("APP_URL must be configured to send password reset links");
+        const resetUrl = new URL("/", baseUrl);
+        resetUrl.searchParams.set("reset", token);
+        await sendPasswordResetEmail(contact.value, resetUrl.toString());
+        ack({ ok: true, message: "If an account exists for that email, a reset link will be sent." });
+      } catch (err) {
+        auth.cancelPasswordReset(token);
+        console.error("[auth] Could not send password reset email:", err);
+        ack({ ok: false, error: "We couldn't send a reset email right now. Please try again later." });
+      }
+    });
+
+    socket.on("auth:reset-password", (data: { token?: unknown; password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const password = typeof data?.password === "string" ? data.password : "";
+      if (password.length < MIN_PASSWORD_LENGTH || password.length > 128)
+        return ack({ ok: false, error: `Use a password between ${MIN_PASSWORD_LENGTH} and 128 characters.` });
+      const userId = auth.resetPassword(data?.token, password);
+      if (!userId) return ack({ ok: false, error: "This reset link has expired or was already used. Request a new one." });
+      ack({ ok: true });
+      io.in(`user:${userId}`).disconnectSockets(true);
     });
 
     socket.on("auth:resume", (data: { token?: unknown }, ack?: Function) => {
@@ -670,6 +732,7 @@ async function startServer() {
 
       if (visitorId && visitorId !== user.id) return ack({ ok: false, error: "Already signed in." });
       sessionToken = data.token as string;
+      socket.join(`user:${user.id}`);
       const isNew = !store.getConversation(user.id);
       const convo = store.upsertConversation(user.id, user.name, user.email, user.phone);
 
