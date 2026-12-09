@@ -1,12 +1,12 @@
 # Realtime Chat
 
-A real-time messenger: people sign up with their phone number or email (we send them a one-time code), find each other by name, number or email, chat one-to-one with text, photos, videos, voice notes and documents, follow each other and post status updates. There's also a support chat with you, answered from a private inbox. Built with React, TypeScript, Express, and Socket.IO. The browser client and server communicate over Socket.IO for live messaging. Built in [Google AI Studio](https://ai.studio/apps/b18a3770-12a6-4703-990c-34c43d026c8a). Suggested GitHub name: `realtime-chat-app`.
+A real-time messenger: people sign up with their email (verified by a one-time code), find each other by name or email, chat one-to-one with text, photos, videos, voice notes and documents, follow each other and post status updates. There's also a support chat with you, answered from a private inbox. Built with React, TypeScript, Express, and Socket.IO. The browser client and server communicate over Socket.IO for live messaging. Built in [Google AI Studio](https://ai.studio/apps/b18a3770-12a6-4703-990c-34c43d026c8a). Suggested GitHub name: `realtime-chat-app`.
 
 ## How it works
 
 - **Chats**: find anyone on the platform in the **People** tab (by name, full phone number or email) and message them. Typing, online / last seen, and read ticks work like you'd expect. Share photos, videos, voice notes and any document (up to 16 MB, set with `MAX_FILE_MB`).
 - **Follow and Updates**: follow people from their profile or from People. The **Updates** tab shows status posts (text plus a photo or video) from you and everyone you follow. Profiles show followers, following and posts.
-- **Users** open the site (`/`) and sign up with their email address (one account per email). We email them a 6-digit code; once they type it in they pick a profile name and can chat. Signing in again later (on any device) works the same way, with the same number or email.
+- **Users** open the site (`/`) and sign up with their email address (one account per email). We email them a 6-digit code; after verification they choose a password and profile name. Returning users sign in with email and password. Forgot-password emails contain a single-use reset link that expires after 30 minutes. Account records include the email and signup/most recent sign-in IP; passwords are saved as scrypt hashes.
 - **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
@@ -18,35 +18,29 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 
 - Accounts, chats between users, follows, status posts and the support chats are saved in MasterAPI's key-value store (`chat.auth`, `chat.social`, `chat.support`).
 - Shared photos, videos, voice notes and documents are saved in MasterAPI Files, in the `chat-uploads/` folder (10 MB each, 100 MB per app by default on MasterAPI).
-- Email sign-up codes are sent and checked by MasterAPI's one-time codes, from your own Gmail. On MasterAPI's Render service, set up Gmail with the Gmail script (`GMAIL_SCRIPT_URL` + `GMAIL_SCRIPT_SECRET`, shown in the MasterAPI console under Services → Mail), because Render's free plan blocks Gmail's normal SMTP login. Until email works on MasterAPI the app stays in test mode. If `RESEND_API_KEY` is set on this server, Resend sends the codes instead.
+- Email sign-up codes can be sent and checked by MasterAPI's one-time codes, from your own Gmail. On MasterAPI's Render service, set up Gmail with the Gmail script (`GMAIL_SCRIPT_URL` + `GMAIL_SCRIPT_SECRET`, shown in the MasterAPI console under Services → Mail), because Render's free plan blocks Gmail's normal SMTP login. Configure Resend, Brevo, or SMTP on this app to send password-reset links. No verification code is shown in the browser or written to application logs if email delivery is unavailable.
 - The key stays on this server; the browser never sees it.
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
 
-### Accounts: sign up, log in, forgot password
+### Profiles and appearance
 
-- **Sign up:** email, then the 6-digit code we email, then a profile: name and password (required), photo, about and location (optional). One account per email.
-- **Log in:** email and password.
-- **Forgot password:** email, then the emailed code, then a new password. Other devices are signed out.
-- Accounts made before passwords existed set one with Forgot password.
-- If the email service is set up but can't send yet, brand-new sign-ups see their code on screen; password resets never do.
-- Everyone can pick a colour, light or dark, and text size under Appearance (the palette icon). It's saved on their device.
+At sign-up, after the password, people choose a name and can add a profile photo, a short "about" and where they are; all of these can be changed later in Edit profile. Photos are shrunk to 512px before upload. The palette icon opens Appearance: 8 colours, light or dark, and text size, saved on that device.
 
-### Sending the sign-up codes (email and SMS)
+### Email verification and password resets
 
-Without any of the settings below the site runs in **test mode**: the code is shown on the sign-up screen (and written to the server log). That means anyone can sign up with any number, so set up a real service before launching, or set `SHOW_CODES_ON_SCREEN=false` to only log the code.
+Configure a real email provider before launching. If delivery is unavailable, signup and password reset fail rather than exposing codes or reset links. Set `APP_URL` to the public HTTPS address of the deployed app; reset links are built from this value. MasterAPI can send signup verification codes, but password-reset links require EmailJS, Resend, Brevo, or SMTP.
 
 | Service | What to set | Good for |
 | --- | --- | --- |
 | Brevo | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
 | MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
-| EmailJS (used first when set) | `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PRIVATE_KEY`, optional `EMAILJS_SERVICE_ID` (default `default_service`) | Sends from your own Gmail, free 200 emails a month. Template must send To `{{to_email}}` and show `{{code}}`. Turn on "Allow EmailJS API for non-browser applications" (Account > Security) |
-| Resend | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Free 3,000 emails a month. Until a domain is verified, Resend only delivers to your own Resend login email; everyone else gets the code on screen |
-| SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
-| Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | SMS worldwide |
+| EmailJS (used first when set) | `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PRIVATE_KEY`, optional `EMAILJS_SERVICE_ID` (default `default_service`) | Sends codes and reset links from your own Gmail, free 200 emails a month. Template: To Email `{{to_email}}`, Subject `{{subject}}`, Content `{{message}}`. Turn on "Allow EmailJS API for non-browser applications" (Account > Security) |
+| Resend | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Transactional verification and reset emails |
+| SMSPortal / Twilio | SMS provider settings | Legacy phone sign-in only when `ALLOW_PHONE_SIGNUP=true` |
 
-Codes expire after 10 minutes, allow 5 wrong tries, can be resent after 30 seconds, and each number or email can get at most 5 codes an hour (SMS costs money, so this stops abuse).
+Codes expire after 10 minutes, allow 5 wrong tries, can be resent after 30 seconds, and each address can get at most 5 codes an hour. Password reset links expire after 30 minutes and can only be used once.
 
 Accounts, chats between users, follows, posts and shared files are saved in MongoDB when `MONGODB_URI` is set (a free [MongoDB Atlas](https://www.mongodb.com/cloud/atlas) cluster holds 512 MB, files included). Otherwise they go to `data/accounts.json`, `data/social.json` and `data/uploads/` on the server's disk, which hosts like Render's free plan wipe on every restart.
 

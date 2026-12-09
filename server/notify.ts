@@ -2,10 +2,12 @@
  * Sends sign-up codes by email or SMS.
  *
  * Which service is used depends on the settings (environment variables) on the
- * host. When none are set, the code is written to the server log instead, so
- * the sign-up flow can be tried without any accounts.
+ * host. If no email service is configured, verification codes are not exposed
+ * in the browser or written to application logs.
  *
  * Email (first one that is set up wins):
+ *   0. EMAILJS_TEMPLATE_ID + EMAILJS_PUBLIC_KEY (+ EMAILJS_PRIVATE_KEY, EMAILJS_SERVICE_ID)
+ *      -> EmailJS (https://www.emailjs.com), sends from your own Gmail over HTTPS
  *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com), needs your own domain
  *   2. BREVO_API_KEY + EMAIL_FROM             -> Brevo (https://www.brevo.com), free 300 emails a day;
  *      EMAIL_FROM must be a sender you verified in Brevo
@@ -27,12 +29,9 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 
 export type Channel = "email" | "sms";
 
-export type CodePurpose = "signup" | "reset";
-
 const emailJsReady = () => !!(env("EMAILJS_TEMPLATE_ID") && env("EMAILJS_PUBLIC_KEY"));
 
 export function emailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | "masterapi" | null {
-  // EmailJS comes first: it sends from your own Gmail (connected in EmailJS) over HTTPS.
   if (emailJsReady()) return "emailjs";
   // Resend comes first when its key is set on this server. Without EMAIL_FROM it uses
   // Resend's test sender (onboarding@resend.dev), which only reaches the Resend account's own email.
@@ -43,9 +42,17 @@ export function emailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | "mast
   return null;
 }
 
+function directEmailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | null {
+  if (emailJsReady()) return "emailjs";
+  if (env("RESEND_API_KEY")) return "resend";
+  if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
+  if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
+  return null;
+}
+
 /**
  * Asks MasterAPI to email a code. Returns false when MasterAPI has no email
- * set up (the caller then falls back to test mode).
+ * set up (the caller will reject the verification request).
  */
 export async function sendMasterApiCode(to: string): Promise<boolean> {
   try {
@@ -53,7 +60,7 @@ export async function sendMasterApiCode(to: string): Promise<boolean> {
     return true;
   } catch (err) {
     if (err instanceof MasterApiError && err.status === 503) {
-      console.log(`[signup] MasterAPI has no email set up yet (${err.message}). Using test mode.`);
+      console.log(`[signup] MasterAPI email delivery is unavailable (${err.message}).`);
       return false;
     }
     throw err;
@@ -76,7 +83,7 @@ export function providerFor(channel: Channel) {
 }
 
 export function describeProviders() {
-  return { email: emailProvider() || "log only", sms: smsProvider() || "log only" };
+  return { email: emailProvider() || "not configured", sms: smsProvider() || "not configured" };
 }
 
 function codeText(code: string) {
@@ -91,49 +98,39 @@ async function check(res: Response, service: string) {
 
 // ---------------- Email ----------------
 
-/** The email service is set up but can't reach this person yet (e.g. Resend without a verified domain). */
-class EmailNotReadyError extends Error {}
+/**
+ * Sends through EmailJS's REST API (https://www.emailjs.com/docs/rest-api/send/).
+ * One template serves every email: it uses {{to_email}}, {{subject}} and {{message}}
+ * ({{code}}, {{link}} and {{app_name}} are sent too). Server calls need "Allow EmailJS
+ * API for non-browser applications" switched on in EmailJS (Account > Security).
+ */
+async function sendViaEmailJs(to: string, p: { subject: string; message: string; code?: string; link?: string }) {
+  const res = await fetch(env("EMAILJS_API_URL") || "https://api.emailjs.com/api/v1.0/email/send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      service_id: env("EMAILJS_SERVICE_ID") || "default_service",
+      template_id: env("EMAILJS_TEMPLATE_ID"),
+      user_id: env("EMAILJS_PUBLIC_KEY"),
+      ...(env("EMAILJS_PRIVATE_KEY") ? { accessToken: env("EMAILJS_PRIVATE_KEY") } : {}),
+      template_params: { to_email: to, email: to, app_name: APP_NAME(), code: "", link: "", ...p },
+    }),
+  });
+  if (!res.ok) throw new Error(`EmailJS answered ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`);
+}
 
-async function sendEmail(to: string, code: string, purpose: CodePurpose) {
+async function sendEmail(to: string, code: string) {
   const subject = `${code} is your ${APP_NAME()} code`;
   const text = codeText(code);
-  const why = purpose === "reset" ? "reset your password on" : "finish signing up to";
   const html = `<div style="font-family:system-ui,sans-serif;max-width:420px;margin:auto;padding:24px">
-  <p style="color:#555">Use this code to ${why} ${APP_NAME()}:</p>
+  <p style="color:#555">Use this code to finish signing up to ${APP_NAME()}:</p>
   <p style="font-size:32px;letter-spacing:8px;font-weight:700;color:#4f46e5;margin:16px 0">${code}</p>
   <p style="color:#888;font-size:13px">It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>
 </div>`;
 
-  const provider = emailProvider();
-  if (provider === "emailjs") {
-    // https://www.emailjs.com/docs/rest-api/send/ (server calls need "Allow EmailJS API for
-    // non-browser applications" switched on in EmailJS: Account > Security).
-    const res = await fetch(env("EMAILJS_API_URL") || "https://api.emailjs.com/api/v1.0/email/send", {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({
-        service_id: env("EMAILJS_SERVICE_ID") || "default_service",
-        template_id: env("EMAILJS_TEMPLATE_ID"),
-        user_id: env("EMAILJS_PUBLIC_KEY"),
-        ...(env("EMAILJS_PRIVATE_KEY") ? { accessToken: env("EMAILJS_PRIVATE_KEY") } : {}),
-        template_params: {
-          to_email: to,
-          email: to,
-          code,
-          passcode: code,
-          app_name: APP_NAME(),
-          action: purpose === "reset" ? "reset your password" : "finish signing up",
-          minutes: "10",
-        },
-      }),
-    });
-    if (res.ok) return;
-    const body = (await res.text().catch(() => "")).slice(0, 300);
-    // 4xx means EmailJS isn't set up right yet (template, keys, non-browser calls switched off).
-    if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new EmailNotReadyError(`EmailJS answered ${res.status}: ${body}`);
-    throw new Error(`EmailJS answered ${res.status}: ${body}`);
-  }
-  if (provider === "masterapi") throw new Error("MasterAPI codes are sent with sendMasterApiCode");
+  const provider = directEmailProvider();
+  if (!provider) throw new Error("No direct email service is configured");
+  if (provider === "emailjs") return sendViaEmailJs(to, { subject, message: text, code });
   if (provider === "resend") {
     await check(
       await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
@@ -142,11 +139,7 @@ async function sendEmail(to: string, code: string, purpose: CodePurpose) {
         body: JSON.stringify({ from: env("EMAIL_FROM") || `${APP_NAME()} <onboarding@resend.dev>`, to: [to], subject, text, html }),
       }),
       "Resend",
-    ).catch((err: Error) => {
-      // Until a domain is verified, Resend only delivers to the account owner's own email.
-      if (/verify a domain|domain is not verified|testing emails/i.test(err.message)) throw new EmailNotReadyError(err.message);
-      throw err;
-    });
+    );
     return;
   }
   if (provider === "brevo") {
@@ -177,6 +170,48 @@ async function sendEmail(to: string, code: string, purpose: CodePurpose) {
     return;
   }
   throw new Error("No email service set up");
+}
+
+export async function sendPasswordResetEmail(to: string, resetUrl: string) {
+  const appName = APP_NAME();
+  const subject = `Reset your ${appName} password`;
+  const text = `Use this link to reset your ${appName} password. It expires in 30 minutes:\n\n${resetUrl}\n\nIf you didn't request a reset, you can ignore this email.`;
+  const html = `<div style="font-family:system-ui,sans-serif;max-width:480px;margin:auto;padding:24px">
+  <p>We received a request to reset your ${appName} password.</p>
+  <p><a href="${resetUrl}" style="display:inline-block;padding:12px 18px;background:#4f46e5;color:white;text-decoration:none;border-radius:8px">Reset password</a></p>
+  <p style="color:#777;font-size:13px">This link expires in 30 minutes. If you didn't request a reset, you can ignore this email.</p>
+</div>`;
+  const provider = directEmailProvider();
+  if (!provider) throw new Error("No direct email service is configured for password reset");
+  if (provider === "emailjs") return sendViaEmailJs(to, { subject, message: text, link: resetUrl });
+  if (provider === "resend") {
+    await check(await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
+      method: "POST",
+      headers: { Authorization: `Bearer ${env("RESEND_API_KEY")}`, "Content-Type": "application/json" },
+      body: JSON.stringify({ from: env("EMAIL_FROM") || `${appName} <onboarding@resend.dev>`, to: [to], subject, text, html }),
+    }), "Resend");
+    return;
+  }
+  if (provider === "brevo") {
+    const from = env("EMAIL_FROM");
+    const match = from.match(/^\s*(.*?)\s*<([^>]+)>\s*$/);
+    const sender = match ? { name: match[1].replace(/^"|"$/g, "") || appName, email: match[2] } : { name: appName, email: from };
+    await check(await fetch(env("BREVO_API_URL") || "https://api.brevo.com/v3/smtp/email", {
+      method: "POST",
+      headers: { "api-key": env("BREVO_API_KEY"), "Content-Type": "application/json", Accept: "application/json" },
+      body: JSON.stringify({ sender, to: [{ email: to }], subject, textContent: text, htmlContent: html }),
+    }), "Brevo");
+    return;
+  }
+  const nodemailer = await import("nodemailer");
+  const port = Number(env("SMTP_PORT")) || 465;
+  const transport = nodemailer.createTransport({
+    host: env("SMTP_HOST"),
+    port,
+    secure: port === 465,
+    auth: { user: env("SMTP_USER"), pass: env("SMTP_PASS") },
+  });
+  await transport.sendMail({ from: env("EMAIL_FROM") || `${appName} <${env("SMTP_USER")}>`, to, subject, text, html });
 }
 
 // ---------------- SMS ----------------
@@ -234,28 +269,15 @@ async function sendSms(to: string, code: string) {
 }
 
 /**
- * Sends the code. Returns "sent" when a real email/SMS went out, or "logged"
- * when no service is set up and the code was only written to the server log.
+ * Sends the code. Never logs or returns a code when delivery is unavailable.
  */
-/**
- * Sends a code. "logged" = no service is set up (test mode). "not-ready" = a service is
- * set up but couldn't reach this person yet (e.g. EmailJS template or Resend domain not set).
- */
-export async function sendCode(channel: Channel, to: string, code: string, purpose: CodePurpose = "signup"): Promise<"sent" | "logged" | "not-ready"> {
+export async function sendCode(channel: Channel, to: string, code: string): Promise<"sent"> {
   if (!providerFor(channel)) {
-    console.log(`[signup] No ${channel === "email" ? "email" : "SMS"} service set up. Code for ${to}: ${code}`);
-    return "logged";
+    throw new Error(`No ${channel === "email" ? "email" : "SMS"} service is configured`);
   }
-  if (channel === "sms") {
-    await sendSms(to, code);
-    return "sent";
+  if (channel === "email") {
+    await sendEmail(to, code);
   }
-  try {
-    await sendEmail(to, code, purpose);
-    return "sent";
-  } catch (err) {
-    if (!(err instanceof EmailNotReadyError)) throw err;
-    console.log(`[signup] The email service can't send yet: ${err.message}`);
-    return "not-ready";
-  }
+  else await sendSms(to, code);
+  return "sent";
 }

@@ -1,45 +1,39 @@
-import { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, ReactNode, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Camera, Eye, EyeOff, KeyRound, LogIn, MessageCircle, ShieldCheck } from 'lucide-react';
+import { ArrowLeft, Camera, KeyRound, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
 import { request } from './lib/socket';
 import { shrinkImage, uploadFile } from './lib/upload';
 import { Ack, UserProfile } from './types';
 import { Avatar } from './components/Avatar';
 
-/**
- * login     email + password
- * signup    email -> code -> profile (photo, name, about, location, password)
- * forgot    email -> code -> new password
- */
-type Step = 'login' | 'signup' | 'forgot' | 'code' | 'profile' | 'newpass';
-type Purpose = 'signup' | 'reset';
+type Step = 'login' | 'contact' | 'code' | 'password' | 'name' | 'forgot' | 'reset';
 
 interface StartResponse extends Ack {
   channel: 'email' | 'sms';
   destination: string;
-  delivery: 'sent' | 'logged';
+  delivery: 'sent';
   resendInMs: number;
   retryInMs?: number;
-  testCode?: string;
-  exists?: boolean;
-  noAccount?: boolean;
 }
 
-interface SignedInResponse extends Ack {
+interface VerifyResponse extends Ack {
   token: string;
   user: UserProfile;
   needsName: boolean;
+  needsPassword: boolean;
 }
-
-const MIN_PASSWORD = 8;
 
 const field =
   'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
 const primaryButton =
   'w-full mt-2 rounded-2xl bg-accent hover:bg-accent-hover text-white font-medium py-3 transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
-const linkButton = 'text-accent font-medium hover:underline cursor-pointer';
+const secondaryLink = 'text-accent font-medium hover:underline cursor-pointer disabled:opacity-50';
 
+/**
+ * New accounts verify their email, set a password, then choose a profile name.
+ * Returning users sign in with their email and password.
+ */
 export function SignUp({
   socket,
   connected,
@@ -50,132 +44,217 @@ export function SignUp({
   socket: Socket | null;
   connected: boolean;
   appName: string;
-  /** Set when the person verified before but has not finished their profile. */
   pendingToken?: string | null;
   onSignedIn: (token: string, user: UserProfile, needsName: boolean) => void;
 }) {
-  const [step, setStep] = useState<Step>(pendingToken ? 'profile' : 'login');
-  const [purpose, setPurpose] = useState<Purpose>('signup');
+  const resetFromUrl = new URLSearchParams(window.location.search).get('reset');
+  const [step, setStep] = useState<Step>(pendingToken ? 'name' : resetFromUrl ? 'reset' : 'login');
   const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
+  const [confirmPassword, setConfirmPassword] = useState('');
   const [sent, setSent] = useState<StartResponse | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const [resendAt, setResendAt] = useState(0);
   const [token, setToken] = useState<string | null>(pendingToken || null);
+  const [resetToken] = useState<string | null>(resetFromUrl);
   const [now, setNow] = useState(Date.now());
 
   useEffect(() => {
     if (step !== 'code') return;
-    const t = setInterval(() => setNow(Date.now()), 500);
-    return () => clearInterval(t);
+    const timer = setInterval(() => setNow(Date.now()), 500);
+    return () => clearInterval(timer);
   }, [step]);
 
   useEffect(() => {
     if (pendingToken) {
       setToken(pendingToken);
-      setStep('profile');
+      setStep('name');
     }
   }, [pendingToken]);
 
-  const go = (next: Step) => {
-    setError(null);
-    setNotice(null);
-    setStep(next);
-  };
-
-  /** Runs a server call with the busy flag and error handling. */
-  const run = async <T extends Ack>(event: string, payload: unknown): Promise<T | null> => {
-    if (!socket) return null;
+  const sendCode = async (e?: FormEvent) => {
+    e?.preventDefault();
+    if (!socket || !email.trim()) return;
     setBusy(true);
     setError(null);
+    setNotice(null);
     try {
-      const res = await request<T>(socket, event, payload);
-      if (!res.ok) setError(res.error || 'Something went wrong. Try again.');
-      return res;
+      const res = await request<StartResponse>(socket, 'auth:start', { contact: email.trim() });
+      if (!res.ok) {
+        if (res.retryInMs) {
+          setResendAt(Date.now() + res.retryInMs);
+          setSent((previous) =>
+            previous?.destination === email.trim()
+              ? previous
+              : { ok: true, channel: 'email', destination: email.trim(), delivery: 'sent', resendInMs: res.retryInMs! },
+          );
+          setStep('code');
+          return;
+        }
+        setError(res.error || 'Could not send the verification code.');
+        return;
+      }
+      setSent(res);
+      setResendAt(Date.now() + res.resendInMs);
+      setStep('code');
     } catch (err) {
       setError((err as Error).message);
-      return null;
     } finally {
       setBusy(false);
     }
   };
 
-  const logIn = async (password: string) => {
-    const res = await run<SignedInResponse>('auth:login', { email: email.trim(), password });
-    if (res?.ok) onSignedIn(res.token, res.user, res.needsName);
+  const verify = async (code: string) => {
+    if (!socket || !sent) return false;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<VerifyResponse>(socket, 'auth:verify', { contact: sent.destination, code });
+      if (!res.ok) {
+        setError(res.error || 'That code is not right.');
+        return false;
+      }
+      setEmail(res.user.email || sent.destination);
+      if (res.needsPassword) {
+        setToken(res.token);
+        setStep('password');
+      } else {
+        onSignedIn(res.token, res.user, res.needsName);
+        if (res.needsName) setStep('name');
+      }
+      return true;
+    } catch (err) {
+      setError((err as Error).message);
+      return false;
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const sendCode = async (why: Purpose = purpose) => {
-    if (!email.trim()) return;
-    setPurpose(why);
-    const res = await run<StartResponse>('auth:start', { contact: email.trim(), purpose: why });
-    if (!res) return;
-    if (!res.ok) {
-      if (res.retryInMs) {
-        // We sent a code a moment ago (maybe before going back): let them type it.
-        setResendAt(Date.now() + res.retryInMs);
-        setSent((prev) =>
-          prev && prev.destination === email.trim().toLowerCase()
-            ? prev
-            : { ok: true, channel: 'email', destination: email.trim().toLowerCase(), delivery: 'sent', resendInMs: res.retryInMs! },
-        );
-        setError('We sent you a code a moment ago. Enter it below.');
-        setStep('code');
+  const login = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { token: string; user: UserProfile; needsName: boolean }>(socket, 'auth:login', {
+        email: email.trim(),
+        password,
+      });
+      if (!res.ok) {
+        setError(res.error || 'Could not sign in.');
+        return;
       }
+      onSignedIn(res.token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const savePassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket || !token) return;
+    if (password.length < 8 || password.length > 128) {
+      setError('Use a password between 8 and 128 characters.');
       return;
     }
-    setSent(res);
-    setResendAt(Date.now() + res.resendInMs);
-    setStep('code');
-  };
-
-  const verify = async (code: string) => {
-    if (!sent) return false;
-    const res = await run<SignedInResponse>('auth:verify', { contact: sent.destination, code });
-    if (!res?.ok) return false;
-    setToken(res.token);
-    setError(null);
-    if (purpose === 'reset') setStep('newpass');
-    else if (!res.needsName && res.user.hasPassword) onSignedIn(res.token, res.user, false);
-    else {
-      // Remember the half-finished sign-up so a reload comes back to the profile step.
-      if (res.needsName) onSignedIn(res.token, res.user, true);
-      setStep('profile');
+    if (password !== confirmPassword) {
+      setError('Those passwords do not match.');
+      return;
     }
-    return true;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { user: UserProfile; needsName: boolean }>(socket, 'auth:set-password', { token, password });
+      if (!res.ok) {
+        setError(res.error || 'Could not save your password.');
+        return;
+      }
+      onSignedIn(token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const finishProfile = async (p: ProfileInput) => {
-    if (!token) return;
-    const res = await run<Ack & { user: UserProfile }>('auth:profile', { token, ...p });
-    if (res?.ok) onSignedIn(token, res.user, false);
+  const requestReset = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await request<Ack & { message?: string }>(socket, 'auth:forgot', { email: email.trim() });
+      if (!res.ok) {
+        setError(res.error || 'Could not request a password reset.');
+        return;
+      }
+      setNotice(res.message || 'If an account exists for that email, a reset link will be sent.');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const setNewPassword = async (password: string) => {
-    if (!token) return;
-    const res = await run<SignedInResponse>('auth:password', { token, password });
-    if (!res?.ok) return;
-    if (res.needsName) setStep('profile');
-    else onSignedIn(token, res.user, false);
+  const resetPassword = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket || !resetToken) return;
+    if (password.length < 8 || password.length > 128) {
+      setError('Use a password between 8 and 128 characters.');
+      return;
+    }
+    if (password !== confirmPassword) {
+      setError('Those passwords do not match.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack>(socket, 'auth:reset-password', { token: resetToken, password });
+      if (!res.ok) {
+        setError(res.error || 'This reset link is no longer valid.');
+        return;
+      }
+      window.history.replaceState({}, '', window.location.pathname);
+      setPassword('');
+      setConfirmPassword('');
+      setNotice('Your password has been reset. Sign in with your new password.');
+      setStep('login');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
   };
 
-  const emailField = (
-    <label className="block">
-      <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
-      <input
-        className={field}
-        type="email"
-        inputMode="email"
-        autoComplete="email"
-        value={email}
-        onChange={(e) => setEmail(e.target.value)}
-        placeholder="you@example.com"
-        maxLength={120}
-        autoFocus={!email}
-      />
-    </label>
-  );
+  const saveName = async (profile: ProfileInput) => {
+    if (!socket || !token) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { user: UserProfile }>(socket, 'auth:profile', { token, ...profile });
+      if (!res.ok) return setError(res.error || 'Could not save your name.');
+      onSignedIn(token, res.user, false);
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const changeStep = (next: Step) => {
+    setError(null);
+    setNotice(null);
+    setStep(next);
+  };
 
   return (
     <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-8 w-full max-w-md mx-auto">
@@ -188,244 +267,255 @@ export function SignUp({
           transition={{ duration: 0.18 }}
         >
           {step === 'login' && (
-            <LoginStep
-              appName={appName}
-              emailField={emailField}
-              email={email}
-              busy={busy || !connected}
-              connected={connected}
-              error={error}
-              notice={notice}
-              onLogIn={logIn}
-              onForgot={() => go('forgot')}
-              onSignUp={() => go('signup')}
-            />
-          )}
-
-          {(step === 'signup' || step === 'forgot') && (
             <>
-              <BackButton onClick={() => go('login')}>Back to log in</BackButton>
-              <StepIcon>{step === 'signup' ? <MessageCircle size={28} /> : <KeyRound size={28} />}</StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">{step === 'signup' ? `Join ${appName}` : 'Forgot your password?'}</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">
-                {step === 'signup'
-                  ? "Enter your email. We'll email you a 6-digit code to check it's really you. One account per email."
-                  : "Enter the email you signed up with. We'll email you a code so you can choose a new password."}
-              </p>
-              <form
-                onSubmit={(e) => {
-                  e.preventDefault();
-                  sendCode(step === 'signup' ? 'signup' : 'reset');
-                }}
-                className="space-y-3"
-              >
-                {emailField}
+              <StepIcon><LockKeyhole size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Sign in with your email and password.</p>
+              <form onSubmit={login} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
+                <label className="block">
+                  <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
+                  <input className={field} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                </label>
+                {notice && <p className="text-sm text-emerald-600">{notice}</p>}
                 {error && <p className="text-sm text-rose-500">{error}</p>}
-                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
-                  {!connected ? 'Connecting…' : busy ? 'Sending…' : 'Email me a code'}
+                <button type="submit" disabled={!email.trim() || !password || busy || !connected} className={primaryButton}>
+                  {!connected ? 'Connecting…' : busy ? 'Signing in…' : 'Sign in'}
                 </button>
               </form>
-              <p className="text-sm text-zinc-500 mt-6 text-center">
-                {step === 'signup' ? 'Already have an account? ' : 'Remembered it? '}
-                <button onClick={() => go('login')} className={linkButton}>
-                  Log in
+              <div className="flex justify-between text-sm mt-5">
+                <button type="button" className={secondaryLink} onClick={() => changeStep('contact')}>Create an account</button>
+                <button type="button" className={secondaryLink} onClick={() => changeStep('forgot')}>Forgot password?</button>
+              </div>
+              <OwnerLink />
+            </>
+          )}
+
+          {step === 'contact' && (
+            <>
+              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Back to sign in
+              </button>
+              <StepIcon><MessageCircle size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Create your account</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">We'll email you a 6-digit code to verify your address, then you'll set a password.</p>
+              <form onSubmit={sendCode} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
+                  {!connected ? 'Connecting…' : busy ? 'Sending…' : 'Send verification code'}
                 </button>
-              </p>
+              </form>
+              <OwnerLink />
             </>
           )}
 
           {step === 'code' && sent && (
             <>
-              <BackButton onClick={() => go(purpose === 'reset' ? 'forgot' : 'signup')}>Change email</BackButton>
-              <StepIcon>
-                <ShieldCheck size={28} />
-              </StepIcon>
+              <button onClick={() => changeStep('contact')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Change email
+              </button>
+              <StepIcon><ShieldCheck size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Enter your code</h2>
               <p className="text-zinc-500 mb-6 leading-relaxed">
-                {sent.delivery === 'sent' ? (
-                  <>
-                    We emailed a 6-digit code to{' '}
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>. Check your spam folder if it's
-                    not in your inbox.
-                  </>
-                ) : (
-                  <>
-                    Email sending isn't fully set up on this site yet, so the code for{' '}
-                    <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span> is shown here instead.
-                  </>
-                )}
+                We emailed a 6-digit code to <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>.
+                Check your spam folder if it's not in your inbox.
               </p>
-              {sent.testCode && (
-                <p className="mb-4 text-sm rounded-xl bg-amber-50 dark:bg-amber-500/10 text-amber-800 dark:text-amber-300 px-3 py-2">
-                  Test mode: your code is <span className="font-semibold tracking-widest">{sent.testCode}</span>
-                </p>
-              )}
               <CodeInput key={sent.destination + resendAt} disabled={busy} onComplete={verify} />
               {error && <p className="text-sm text-rose-500 mt-3">{error}</p>}
               <div className="mt-6 text-sm text-center text-zinc-500">
                 {resendAt > now ? (
                   <>Didn't get it? You can ask again in {Math.max(1, Math.round((resendAt - now) / 1000))}s</>
                 ) : (
-                  <button onClick={() => sendCode()} disabled={busy} className={`${linkButton} disabled:opacity-50`}>
-                    Send a new code
-                  </button>
+                  <button onClick={() => sendCode()} disabled={busy} className={`${secondaryLink} disabled:opacity-50`}>Send a new code</button>
                 )}
               </div>
             </>
           )}
 
-          {step === 'profile' && token && <ProfileStep token={token} busy={busy} error={error} setError={setError} onSave={finishProfile} />}
-
-          {step === 'newpass' && (
+          {step === 'password' && (
             <>
-              <StepIcon>
-                <KeyRound size={28} />
-              </StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Choose a new password</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">You'll use it with {sent?.destination || 'your email'} to log in. Other devices will be signed out.</p>
-              <PasswordForm busy={busy} error={error} button="Save and log in" onSubmit={setNewPassword} />
+              <StepIcon><KeyRound size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Set your password</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Your email is verified. Choose a password to secure your account.</p>
+              <form onSubmit={savePassword} className="space-y-3">
+                <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!password || !confirmPassword || busy} className={primaryButton}>
+                  {busy ? 'Saving…' : 'Set password'}
+                </button>
+              </form>
             </>
           )}
+
+          {step === 'forgot' && (
+            <>
+              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
+                <ArrowLeft size={16} /> Back to sign in
+              </button>
+              <StepIcon><Mail size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Forgot your password?</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your account email and we'll send a password reset link.</p>
+              <form onSubmit={requestReset} className="space-y-3">
+                <EmailField email={email} setEmail={setEmail} />
+                {notice && <p className="text-sm text-emerald-600">{notice}</p>}
+                {error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
+                  {busy ? 'Sending…' : 'Send reset link'}
+                </button>
+              </form>
+            </>
+          )}
+
+          {step === 'reset' && (
+            <>
+              <StepIcon><KeyRound size={28} /></StepIcon>
+              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Choose a new password</h2>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Reset links expire after 30 minutes and can only be used once.</p>
+              {resetToken ? (
+                <form onSubmit={resetPassword} className="space-y-3">
+                  <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
+                  {error && <p className="text-sm text-rose-500">{error}</p>}
+                  <button type="submit" disabled={!password || !confirmPassword || busy || !connected} className={primaryButton}>
+                    {busy ? 'Updating…' : 'Reset password'}
+                  </button>
+                </form>
+              ) : (
+                <>
+                  <p className="text-sm text-rose-500">This reset link is missing or invalid.</p>
+                  <button onClick={() => changeStep('forgot')} className={primaryButton}>Request another link</button>
+                </>
+              )}
+            </>
+          )}
+
+          {step === 'name' && token && <NameStep token={token} busy={busy} error={error} setError={setError} onSave={saveName} />}
         </motion.div>
       </AnimatePresence>
     </div>
   );
 }
 
-function BackButton({ onClick, children }: { onClick: () => void; children: ReactNode }) {
+function EmailField({ email, setEmail }: { email: string; setEmail: (value: string) => void }) {
   return (
-    <button onClick={onClick} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
-      <ArrowLeft size={16} /> {children}
-    </button>
-  );
-}
-
-function PasswordInput({
-  value,
-  onChange,
-  autoComplete,
-  placeholder,
-  autoFocus,
-}: {
-  value: string;
-  onChange: (v: string) => void;
-  autoComplete: string;
-  placeholder?: string;
-  autoFocus?: boolean;
-}) {
-  const [show, setShow] = useState(false);
-  return (
-    <div className="relative">
+    <label className="block">
+      <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
       <input
-        className={`${field} pr-12`}
-        type={show ? 'text' : 'password'}
-        autoComplete={autoComplete}
-        value={value}
-        onChange={(e) => onChange(e.target.value)}
-        placeholder={placeholder}
-        maxLength={200}
-        autoFocus={autoFocus}
+        className={field}
+        type="email"
+        inputMode="email"
+        autoComplete="email"
+        value={email}
+        onChange={(e) => setEmail(e.target.value)}
+        placeholder="you@example.com"
+        maxLength={120}
+        autoFocus
       />
-      <button
-        type="button"
-        onClick={() => setShow(!show)}
-        className="absolute right-3 top-1/2 -translate-y-1/2 p-1.5 text-zinc-400 hover:text-zinc-700 dark:hover:text-zinc-200 cursor-pointer"
-        aria-label={show ? 'Hide password' : 'Show password'}
-        title={show ? 'Hide password' : 'Show password'}
-      >
-        {show ? <EyeOff size={18} /> : <Eye size={18} />}
-      </button>
-    </div>
+    </label>
   );
 }
 
-function LoginStep({
-  appName,
-  emailField,
-  email,
-  busy,
-  connected,
-  error,
-  notice,
-  onLogIn,
-  onForgot,
-  onSignUp,
+function PasswordFields({
+  password,
+  setPassword,
+  confirmPassword,
+  setConfirmPassword,
 }: {
-  appName: string;
-  emailField: ReactNode;
-  email: string;
-  busy: boolean;
-  connected: boolean;
-  error: string | null;
-  notice: string | null;
-  onLogIn: (password: string) => void;
-  onForgot: () => void;
-  onSignUp: () => void;
+  password: string;
+  setPassword: (value: string) => void;
+  confirmPassword: string;
+  setConfirmPassword: (value: string) => void;
 }) {
-  const [password, setPassword] = useState('');
   return (
     <>
-      <StepIcon>
-        <LogIn size={28} />
-      </StepIcon>
-      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
-      <p className="text-zinc-500 mb-6 leading-relaxed">Log in to chat with your friends and followers.</p>
-      <form
-        onSubmit={(e) => {
-          e.preventDefault();
-          if (email.trim() && password) onLogIn(password);
-        }}
-        className="space-y-3"
-      >
-        {emailField}
-        <label className="block">
-          <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
-          <PasswordInput value={password} onChange={setPassword} autoComplete="current-password" placeholder="Your password" />
-        </label>
-        <div className="flex justify-end -mt-1">
-          <button type="button" onClick={onForgot} className="text-sm font-medium text-accent hover:underline cursor-pointer">
-            Forgot password?
-          </button>
-        </div>
-        {notice && <p className="text-sm text-emerald-600">{notice}</p>}
-        {error && <p className="text-sm text-rose-500">{error}</p>}
-        <button type="submit" disabled={!email.trim() || !password || busy} className={primaryButton}>
-          {!connected ? 'Connecting…' : busy ? 'Logging in…' : 'Log in'}
-        </button>
-      </form>
-      <p className="text-sm text-zinc-500 mt-6 text-center">
-        New here?{' '}
-        <button onClick={onSignUp} className={linkButton}>
-          Create an account
-        </button>
-      </p>
-      <a href="/admin" className="block text-xs text-zinc-400 hover:text-accent mt-4 text-center">
-        Are you the owner? Sign in to your inbox
-      </a>
+      <label className="block">
+        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
+        <input className={field} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} maxLength={128} autoFocus />
+        <span className="text-xs text-zinc-400 mt-1 block">At least 8 characters.</span>
+      </label>
+      <label className="block">
+        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Confirm password</span>
+        <input className={field} type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} maxLength={128} />
+      </label>
     </>
   );
 }
 
-function PasswordForm({ busy, error, button, onSubmit }: { busy: boolean; error: string | null; button: string; onSubmit: (pw: string) => void }) {
-  const [password, setPassword] = useState('');
-  const [again, setAgain] = useState('');
-  const mismatch = !!again && again !== password;
+function OwnerLink() {
   return (
-    <form
-      onSubmit={(e) => {
-        e.preventDefault();
-        if (password.length >= MIN_PASSWORD && password === again) onSubmit(password);
-      }}
-      className="space-y-3"
-    >
-      <PasswordInput value={password} onChange={setPassword} autoComplete="new-password" placeholder={`New password (at least ${MIN_PASSWORD} characters)`} autoFocus />
-      <PasswordInput value={again} onChange={setAgain} autoComplete="new-password" placeholder="Type it again" />
-      {mismatch && <p className="text-sm text-rose-500">The two passwords don't match.</p>}
-      {error && <p className="text-sm text-rose-500">{error}</p>}
-      <button type="submit" disabled={busy || password.length < MIN_PASSWORD || password !== again} className={primaryButton}>
-        {busy ? 'Saving…' : button}
-      </button>
-    </form>
+    <a href="/admin" className="block text-xs text-zinc-400 hover:text-accent mt-6 text-center">
+      Are you the owner? Sign in to your inbox
+    </a>
+  );
+}
+
+function StepIcon({ children }: { children: React.ReactNode }) {
+  return <div className="w-14 h-14 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-5">{children}</div>;
+}
+
+/** Six boxes; typing or pasting fills them and the code is checked when full. */
+function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Promise<boolean | undefined>; disabled: boolean }) {
+  const [digits, setDigits] = useState<string[]>(Array(6).fill(''));
+  const refs = useRef<(HTMLInputElement | null)[]>([]);
+
+  useEffect(() => {
+    refs.current[0]?.focus();
+  }, []);
+
+  const fill = async (next: string[]) => {
+    setDigits(next);
+    if (next.every((digit) => digit)) {
+      const ok = await onComplete(next.join(''));
+      if (!ok) {
+        setDigits(Array(6).fill(''));
+        setTimeout(() => refs.current[0]?.focus(), 0);
+      }
+    }
+  };
+
+  const setAt = (i: number, value: string) => {
+    const clean = value.replace(/\D/g, '');
+    if (clean.length > 1) {
+      const next = [...digits];
+      clean.slice(0, 6 - i).split('').forEach((digit, k) => (next[i + k] = digit));
+      refs.current[Math.min(i + clean.length, 5)]?.focus();
+      return fill(next);
+    }
+    const next = [...digits];
+    next[i] = clean;
+    if (clean && i < 5) refs.current[i + 1]?.focus();
+    fill(next);
+  };
+
+  const onKey = (i: number, e: KeyboardEvent<HTMLInputElement>) => {
+    if (e.key === 'Backspace' && !digits[i] && i > 0) refs.current[i - 1]?.focus();
+    if (e.key === 'ArrowLeft' && i > 0) refs.current[i - 1]?.focus();
+    if (e.key === 'ArrowRight' && i < 5) refs.current[i + 1]?.focus();
+  };
+
+  const onPaste = (i: number, e: ClipboardEvent<HTMLInputElement>) => {
+    e.preventDefault();
+    setAt(i, e.clipboardData.getData('text'));
+  };
+
+  return (
+    <div className="flex justify-between gap-2" aria-label="6-digit code">
+      {digits.map((digit, i) => (
+        <input
+          key={i}
+          ref={(el) => { refs.current[i] = el; }}
+          value={digit}
+          onChange={(e) => setAt(i, e.target.value)}
+          onKeyDown={(e) => onKey(i, e)}
+          onPaste={(e) => onPaste(i, e)}
+          disabled={disabled}
+          inputMode="numeric"
+          autoComplete={i === 0 ? 'one-time-code' : 'off'}
+          aria-label={`Digit ${i + 1}`}
+          className="w-12 h-14 sm:w-13 sm:h-15 text-center text-2xl font-semibold rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 transition disabled:opacity-60"
+        />
+      ))}
+    </div>
   );
 }
 
@@ -434,11 +524,10 @@ interface ProfileInput {
   about: string;
   location: string;
   photoId?: string;
-  password: string;
 }
 
-/** Last sign-up step: photo, name, about, where you are, and a password. */
-function ProfileStep({
+/** Last sign-up step: name, plus an optional photo, about and where you are. */
+function NameStep({
   token,
   busy,
   error,
@@ -454,7 +543,6 @@ function ProfileStep({
   const [name, setName] = useState('');
   const [about, setAbout] = useState('');
   const [location, setLocation] = useState('');
-  const [password, setPassword] = useState('');
   const [photo, setPhoto] = useState<{ id: string; preview: string } | null>(null);
   const [uploading, setUploading] = useState(false);
   const fileRef = useRef<HTMLInputElement>(null);
@@ -479,143 +567,65 @@ function ProfileStep({
 
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (!name.trim()) return setError('Please enter your name.');
-    if (password.length < MIN_PASSWORD) return setError(`Use at least ${MIN_PASSWORD} characters for your password.`);
-    onSave({ name: name.trim(), about: about.trim(), location: location.trim(), photoId: photo?.id, password });
+    if (name.trim()) onSave({ name: name.trim(), about: about.trim(), location: location.trim(), photoId: photo?.id });
   };
-
+  const label = 'text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block';
   return (
     <>
-      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">You're verified!</h2>
-      <p className="text-zinc-500 mb-5 leading-relaxed">Set up your profile. Only your name and password are needed.</p>
+      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Your account is ready</h2>
+      <p className="text-zinc-500 mb-5 leading-relaxed">Set up your profile. Only your name is needed.</p>
       <form onSubmit={submit} className="space-y-3">
         <div className="flex items-center gap-4 mb-2">
           <button
             type="button"
             onClick={() => fileRef.current?.click()}
-            className="relative cursor-pointer group"
+            className="relative cursor-pointer"
             aria-label="Add a profile photo"
             title="Add a profile photo"
           >
-            <Avatar name={name.trim() || '?'} photo={photo?.preview} size="xl" />
+            {name.trim() || photo ? (
+              <Avatar name={name.trim() || '?'} photo={photo?.preview} size="xl" />
+            ) : (
+              <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-400 flex items-center justify-center">
+                <UserRound size={28} />
+              </div>
+            )}
             <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-accent text-white flex items-center justify-center ring-2 ring-white dark:ring-zinc-900">
               <Camera size={14} />
             </span>
           </button>
           <div className="text-sm text-zinc-500">
-            {uploading ? 'Uploading photo…' : photo ? (
+            {uploading ? (
+              'Uploading photo…'
+            ) : photo ? (
               <button type="button" onClick={() => setPhoto(null)} className="text-rose-500 hover:underline cursor-pointer">
                 Remove photo
               </button>
             ) : (
-              <button type="button" onClick={() => fileRef.current?.click()} className={linkButton}>
+              <button type="button" onClick={() => fileRef.current?.click()} className={secondaryLink}>
                 Add a profile photo
               </button>
             )}
           </div>
           <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={pickPhoto} />
         </div>
-        <Labeled label="Your name">
+        <label className="block">
+          <span className={label}>Your name</span>
           <input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Thabo Mokoena" maxLength={40} autoFocus />
-        </Labeled>
-        <Labeled label="About you (optional)">
+        </label>
+        <label className="block">
+          <span className={label}>About you (optional)</span>
           <input className={field} value={about} onChange={(e) => setAbout(e.target.value)} placeholder="e.g. Music lover, Jozi events" maxLength={140} />
-        </Labeled>
-        <Labeled label="Where are you? (optional)">
+        </label>
+        <label className="block">
+          <span className={label}>Where are you? (optional)</span>
           <input className={field} value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Soweto, Johannesburg" maxLength={60} />
-        </Labeled>
-        <Labeled label="Password">
-          <PasswordInput value={password} onChange={setPassword} autoComplete="new-password" placeholder={`At least ${MIN_PASSWORD} characters`} />
-        </Labeled>
+        </label>
         {error && <p className="text-sm text-rose-500">{error}</p>}
-        <button type="submit" disabled={!name.trim() || password.length < MIN_PASSWORD || busy || uploading} className={primaryButton}>
+        <button type="submit" disabled={!name.trim() || busy || uploading} className={primaryButton}>
           {busy ? 'Saving…' : 'Start chatting'}
         </button>
       </form>
     </>
   );
 }
-
-function Labeled({ label, children }: { label: string; children: ReactNode }) {
-  return (
-    <label className="block">
-      <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">{label}</span>
-      {children}
-    </label>
-  );
-}
-
-
-function StepIcon({ children }: { children: React.ReactNode }) {
-  return <div className="w-14 h-14 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-5">{children}</div>;
-}
-
-/** Six boxes; typing or pasting fills them and the code is checked when full. */
-function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Promise<boolean | undefined>; disabled: boolean }) {
-  const [digits, setDigits] = useState<string[]>(Array(6).fill(''));
-  const refs = useRef<(HTMLInputElement | null)[]>([]);
-
-  useEffect(() => {
-    refs.current[0]?.focus();
-  }, []);
-
-  const fill = async (next: string[]) => {
-    setDigits(next);
-    if (next.every((d) => d)) {
-      const ok = await onComplete(next.join(''));
-      if (!ok) {
-        setDigits(Array(6).fill(''));
-        setTimeout(() => refs.current[0]?.focus(), 0);
-      }
-    }
-  };
-
-  const setAt = (i: number, value: string) => {
-    const clean = value.replace(/\D/g, '');
-    if (clean.length > 1) {
-      // Pasted or auto-filled several digits at once.
-      const next = [...digits];
-      clean.slice(0, 6 - i).split('').forEach((d, k) => (next[i + k] = d));
-      refs.current[Math.min(i + clean.length, 5)]?.focus();
-      return fill(next);
-    }
-    const next = [...digits];
-    next[i] = clean;
-    if (clean && i < 5) refs.current[i + 1]?.focus();
-    fill(next);
-  };
-
-  const onKey = (i: number, e: KeyboardEvent<HTMLInputElement>) => {
-    if (e.key === 'Backspace' && !digits[i] && i > 0) refs.current[i - 1]?.focus();
-    if (e.key === 'ArrowLeft' && i > 0) refs.current[i - 1]?.focus();
-    if (e.key === 'ArrowRight' && i < 5) refs.current[i + 1]?.focus();
-  };
-
-  const onPaste = (i: number, e: ClipboardEvent<HTMLInputElement>) => {
-    e.preventDefault();
-    setAt(i, e.clipboardData.getData('text'));
-  };
-
-  return (
-    <div className="flex justify-between gap-2" aria-label="6-digit code">
-      {digits.map((d, i) => (
-        <input
-          key={i}
-          ref={(el) => {
-            refs.current[i] = el;
-          }}
-          value={d}
-          onChange={(e) => setAt(i, e.target.value)}
-          onKeyDown={(e) => onKey(i, e)}
-          onPaste={(e) => onPaste(i, e)}
-          disabled={disabled}
-          inputMode="numeric"
-          autoComplete={i === 0 ? 'one-time-code' : 'off'}
-          aria-label={`Digit ${i + 1}`}
-          className="w-12 h-14 sm:w-13 sm:h-15 text-center text-2xl font-semibold rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 transition disabled:opacity-60"
-        />
-      ))}
-    </div>
-  );
-}
-

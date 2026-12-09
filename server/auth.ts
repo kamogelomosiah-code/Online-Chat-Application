@@ -6,7 +6,10 @@ export interface User {
   id: string;
   email?: string;
   phone?: string;
-  /** Empty until the user picks a profile name right after verifying. */
+  passwordHash?: string;
+  createdIp?: string;
+  lastSignInIp?: string;
+  /** Empty until the user picks a profile name during account setup. */
   name: string;
   /** Short line under the name, like "Hey there! I'm using Chat." */
   about?: string;
@@ -14,8 +17,6 @@ export interface User {
   photo?: string;
   /** Where they are, like "Soweto, Johannesburg". */
   location?: string;
-  /** "scrypt$salt$hash". Missing for accounts made before passwords existed. */
-  passwordHash?: string;
   createdAt: number;
   lastSignInAt: number;
   lastSeenAt?: number;
@@ -25,6 +26,8 @@ interface AuthShape {
   users: Record<string, User>;
   /** sha256(token) -> session */
   sessions: Record<string, { userId: string; createdAt: number }>;
+  /** sha256(token) -> password reset request */
+  resetTokens?: Record<string, { userId: string; expires: number }>;
 }
 
 interface PendingCode {
@@ -42,36 +45,23 @@ export const RESEND_AFTER_MS = 30_000;
 const MAX_VERIFY_ATTEMPTS = 5;
 const MAX_SENDS_PER_HOUR = 5;
 const MAX_SESSIONS_PER_USER = 10;
+const PASSWORD_RESET_TTL_MS = 30 * 60_000;
+export const MIN_PASSWORD_LENGTH = 8;
 
 const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
-export const MIN_PASSWORD = 8;
-
-function scrypt(password: string, salt: string) {
-  return new Promise<Buffer>((resolve, reject) =>
-    crypto.scrypt(password.normalize("NFKC"), salt, 32, (err, key) => (err ? reject(err) : resolve(key))),
-  );
-}
-
-async function hashPassword(password: string) {
+function hashPassword(password: string) {
   const salt = crypto.randomBytes(16).toString("hex");
-  return `scrypt$${salt}$${(await scrypt(password, salt)).toString("hex")}`;
+  return `scrypt:${salt}:${crypto.scryptSync(password, salt, 64).toString("hex")}`;
 }
 
-async function passwordMatches(password: string, stored: string | undefined) {
+function passwordMatches(password: string, stored?: string) {
   if (!stored) return false;
-  const [kind, salt, hash] = stored.split("$");
-  if (kind !== "scrypt" || !salt || !hash) return false;
+  const [algorithm, salt, hash] = stored.split(":");
+  if (algorithm !== "scrypt" || !/^[a-f0-9]{32}$/i.test(salt) || !/^[a-f0-9]{128}$/i.test(hash)) return false;
   const expected = Buffer.from(hash, "hex");
-  const actual = await scrypt(password, salt);
-  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
-}
-
-/** Why a password can't be used, or null when it's fine. */
-export function passwordProblem(password: unknown): string | null {
-  if (typeof password !== "string" || password.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters for your password.`;
-  if (password.length > 200) return "That password is too long.";
-  return null;
+  const actual = crypto.scryptSync(password, salt, expected.length);
+  return crypto.timingSafeEqual(expected, actual);
 }
 
 export interface Contact {
@@ -113,7 +103,7 @@ export function parseContact(input: unknown): Contact | null {
 }
 
 export class AuthStore {
-  private data: AuthShape = { users: {}, sessions: {} };
+  private data: AuthShape = { users: {}, sessions: {}, resetTokens: {} };
   private byContact = new Map<string, string>();
   private pending = new Map<string, PendingCode>();
   private saving: Promise<void> | null = null;
@@ -125,7 +115,7 @@ export class AuthStore {
   async init() {
     const { data: raw, canSave } = await loadSafely(this.persister, "accounts");
     this.canSave = canSave;
-    if (raw) this.data = { users: raw.users || {}, sessions: raw.sessions || {} };
+    if (raw) this.data = { users: raw.users || {}, sessions: raw.sessions || {}, resetTokens: raw.resetTokens || {} };
     for (const u of Object.values(this.data.users)) {
       if (u.email) this.byContact.set(u.email, u.id);
       if (u.phone) this.byContact.set(u.phone, u.id);
@@ -212,7 +202,7 @@ export class AuthStore {
     return p.attempts <= MAX_VERIFY_ATTEMPTS;
   }
 
-  verifyCode(contact: Contact, code: unknown): { ok: true; user: User; token: string; isNew: boolean } | { ok: false; error: string } {
+  verifyCode(contact: Contact, code: unknown, ip: string): { ok: true; user: User; token: string; isNew: boolean } | { ok: false; error: string } {
     const p = this.pending.get(contact.value);
     const typed = typeof code === "string" ? code.replace(/\D/g, "") : "";
     if (!p || p.expires < Date.now()) return { ok: false, error: "This code has expired. Ask for a new one." };
@@ -224,11 +214,11 @@ export class AuthStore {
       const left = MAX_VERIFY_ATTEMPTS - p.attempts;
       return { ok: false, error: left > 0 ? `That code is not right. ${left} ${left === 1 ? "try" : "tries"} left.` : "Too many wrong tries. Ask for a new code." };
     }
-    return this.completeVerification(contact);
+    return this.completeVerification(contact, ip);
   }
 
-  /** The person proved they own this email/number: find or create the account and sign in. */
-  completeVerification(contact: Contact) {
+  /** The person proved they own this email/number: find or create the account and start setup. */
+  completeVerification(contact: Contact, ip: string) {
     const p = this.pending.get(contact.value);
     if (p) {
       // Keep the send history (for the hourly limit) but make the code unusable,
@@ -245,17 +235,81 @@ export class AuthStore {
         name: "",
         createdAt: now,
         lastSignInAt: now,
+        createdIp: ip,
+        lastSignInIp: ip,
         ...(contact.channel === "email" ? { email: contact.value } : { phone: contact.value }),
       };
       this.data.users[user.id] = user;
       this.byContact.set(contact.value, user.id);
     }
     user.lastSignInAt = now;
+    user.lastSignInIp = ip;
     const token = this.createSession(user.id);
     return { ok: true as const, user, token, isNew };
   }
 
   // ---- Users and sessions --------------------------------------------
+
+  login(email: string, password: string, ip: string) {
+    const user = this.findByContact(email);
+    if (!user || !passwordMatches(password, user.passwordHash)) return null;
+    user.lastSignInAt = Date.now();
+    user.lastSignInIp = ip;
+    const token = this.createSession(user.id);
+    this.save();
+    return { user, token };
+  }
+
+  hasPassword(userId: string) {
+    return !!this.data.users[userId]?.passwordHash;
+  }
+
+  setPassword(userId: string, password: string) {
+    const user = this.data.users[userId];
+    if (!user || user.passwordHash) return null;
+    user.passwordHash = hashPassword(password);
+    this.save();
+    return user;
+  }
+
+  issuePasswordReset(email: string) {
+    const user = this.findByContact(email);
+    if (!user) return null;
+    const resetTokens = this.data.resetTokens || (this.data.resetTokens = {});
+    for (const [hash, entry] of Object.entries(resetTokens)) {
+      if (entry.userId === user.id || entry.expires < Date.now()) delete resetTokens[hash];
+    }
+    const token = crypto.randomBytes(32).toString("hex");
+    resetTokens[sha(token)] = { userId: user.id, expires: Date.now() + PASSWORD_RESET_TTL_MS };
+    this.save();
+    return token;
+  }
+
+  cancelPasswordReset(token: string) {
+    delete this.data.resetTokens?.[sha(token)];
+    this.save();
+  }
+
+  resetPassword(token: unknown, password: string): string | null {
+    if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return null;
+    const resetTokens = this.data.resetTokens || {};
+    const hash = sha(token);
+    const reset = resetTokens[hash];
+    if (!reset || reset.expires < Date.now()) {
+      delete resetTokens[hash];
+      this.save();
+      return null;
+    }
+    const user = this.data.users[reset.userId];
+    if (!user) return null;
+    user.passwordHash = hashPassword(password);
+    for (const [sessionHash, session] of Object.entries(this.data.sessions)) {
+      if (session.userId === user.id) delete this.data.sessions[sessionHash];
+    }
+    delete resetTokens[hash];
+    this.save();
+    return user.id;
+  }
 
   findByContact(value: string) {
     const id = this.byContact.get(value);
@@ -280,35 +334,6 @@ export class AuthStore {
     else if (patch.photo !== undefined) user.photo = patch.photo;
     this.save();
     return user;
-  }
-
-  // ---- Passwords ----------------------------------------------------
-
-  hasPassword(userId: string) {
-    return !!this.data.users[userId]?.passwordHash;
-  }
-
-  /** Sets a new password. With keepToken, every other device is signed out. */
-  async setPassword(userId: string, password: string, keepToken?: string) {
-    const user = this.data.users[userId];
-    if (!user) return false;
-    user.passwordHash = await hashPassword(password);
-    if (keepToken) {
-      const keep = sha(keepToken);
-      for (const [hash, s] of Object.entries(this.data.sessions)) if (s.userId === userId && hash !== keep) delete this.data.sessions[hash];
-    }
-    this.save();
-    return true;
-  }
-
-  /** Email + password sign-in. Returns a new session, or null if they don't match. */
-  async logIn(email: string, password: string): Promise<{ user: User; token: string } | null> {
-    const user = this.findByContact(email);
-    // Hash anyway when there's no account, so the answer takes the same time.
-    const ok = await passwordMatches(password, user?.passwordHash || "scrypt$00$00");
-    if (!user || !ok) return null;
-    user.lastSignInAt = Date.now();
-    return { user, token: this.createSession(user.id) };
   }
 
   touchLastSeen(userId: string) {
