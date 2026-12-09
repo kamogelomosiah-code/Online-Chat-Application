@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
-import { Headset, LogOut, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
+import { Headset, LogOut, Palette, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
 import { AppFrame } from './components/AppFrame';
 import { Avatar } from './components/Avatar';
 import { ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
@@ -10,6 +10,7 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { FeedPanel, PeoplePanel, ProfileView } from './app/panels';
 import { SectionNote } from './app/parts';
 import { ArticleView, ContactsView } from './app/more';
+import { AppearanceView } from './app/appearance';
 import { request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
 import { uploadFile } from './lib/upload';
@@ -22,7 +23,8 @@ type View =
   | { kind: 'support' }
   | { kind: 'profile'; userId: string }
   | { kind: 'post'; post: Post }
-  | { kind: 'contacts' };
+  | { kind: 'contacts' }
+  | { kind: 'appearance' };
 
 interface HelloResponse extends Ack {
   me: Me;
@@ -424,6 +426,9 @@ export default function MainApp({
             <IconButton onClick={() => setSoundOn(!soundOn)} title={soundOn ? 'Mute sounds' : 'Turn sounds on'}>
               {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
             </IconButton>
+            <IconButton onClick={() => setView({ kind: 'appearance' })} title="Appearance: colour, theme, text size">
+              <Palette size={20} />
+            </IconButton>
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <IconButton onClick={onSignOut} title="Sign out on this device" danger>
               <LogOut size={20} />
@@ -649,6 +654,8 @@ export default function MainApp({
             }}
           />
         )}
+
+        {view?.kind === 'appearance' && <AppearanceView onBack={() => setView(null)} />}
 
         {view?.kind === 'contacts' && (
           <ContactsView

@@ -23,6 +23,15 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
 
+### Accounts: sign up, log in, forgot password
+
+- **Sign up:** email, then the 6-digit code we email, then a profile: name and password (required), photo, about and location (optional). One account per email.
+- **Log in:** email and password.
+- **Forgot password:** email, then the emailed code, then a new password. Other devices are signed out.
+- Accounts made before passwords existed set one with Forgot password.
+- If the email service is set up but can't send yet, brand-new sign-ups see their code on screen; password resets never do.
+- Everyone can pick a colour, light or dark, and text size under Appearance (the palette icon). It's saved on their device.
+
 ### Sending the sign-up codes (email and SMS)
 
 Without any of the settings below the site runs in **test mode**: the code is shown on the sign-up screen (and written to the server log). That means anyone can sign up with any number, so set up a real service before launching, or set `SHOW_CODES_ON_SCREEN=false` to only log the code.
@@ -32,7 +41,8 @@ Without any of the settings below the site runs in **test mode**: the code is sh
 | Brevo | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
 | MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
-| Resend (used first when set) | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Free 3,000 emails a month. Until a domain is verified, Resend only delivers to your own Resend login email; everyone else gets the code on screen |
+| EmailJS (used first when set) | `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PRIVATE_KEY`, optional `EMAILJS_SERVICE_ID` (default `default_service`) | Sends from your own Gmail, free 200 emails a month. Template must send To `{{to_email}}` and show `{{code}}`. Turn on "Allow EmailJS API for non-browser applications" (Account > Security) |
+| Resend | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Free 3,000 emails a month. Until a domain is verified, Resend only delivers to your own Resend login email; everyone else gets the code on screen |
 | SMSPortal | `SMSPORTAL_CLIENT_ID`, `SMSPORTAL_SECRET` | SMS in South Africa, pay as you go in rand |
 | Twilio | `TWILIO_ACCOUNT_SID`, `TWILIO_AUTH_TOKEN`, `TWILIO_FROM` or `TWILIO_MESSAGING_SERVICE_SID` | SMS worldwide |
 

@@ -379,14 +379,14 @@ function LoginStep({
       >
         {emailField}
         <label className="block">
-          <span className="flex justify-between items-baseline text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5">
-            Password
-            <button type="button" onClick={onForgot} className="text-xs font-medium text-accent hover:underline cursor-pointer">
-              Forgot password?
-            </button>
-          </span>
+          <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
           <PasswordInput value={password} onChange={setPassword} autoComplete="current-password" placeholder="Your password" />
         </label>
+        <div className="flex justify-end -mt-1">
+          <button type="button" onClick={onForgot} className="text-sm font-medium text-accent hover:underline cursor-pointer">
+            Forgot password?
+          </button>
+        </div>
         {notice && <p className="text-sm text-emerald-600">{notice}</p>}
         {error && <p className="text-sm text-rose-500">{error}</p>}
         <button type="submit" disabled={!email.trim() || !password || busy} className={primaryButton}>
