@@ -417,7 +417,7 @@ export default function MainApp({
       >
         <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
           <button onClick={() => openProfile(me.id)} title="My profile" aria-label="My profile" className="cursor-pointer">
-            <Avatar name={me.name} size="md" />
+            <Avatar name={me.name} photo={me.photo} size="md" />
           </button>
           <span className="flex-1 font-semibold text-accent text-lg truncate">{appName}</span>
           <div className="flex items-center gap-0.5 text-zinc-500 dark:text-zinc-400">
@@ -472,7 +472,7 @@ export default function MainApp({
                         className="w-16 shrink-0 flex flex-col items-center gap-1 cursor-pointer group"
                         title={`Chat with ${f.name}`}
                       >
-                        <Avatar name={f.name} size="lg" online={updated[f.id]?.online ?? f.online} />
+                        <Avatar name={f.name} photo={f.photo} size="lg" online={updated[f.id]?.online ?? f.online} />
                         <span className="text-xs text-zinc-600 dark:text-zinc-300 truncate w-full text-center group-hover:text-accent">
                           {f.name.split(' ')[0]}
                         </span>
@@ -485,6 +485,7 @@ export default function MainApp({
                 <ChatListItem
                   key={c.id}
                   name={c.user.name}
+                  photo={c.user.photo}
                   online={c.user.online}
                   active={activeDm === c.user.id}
                   typing={!!typing[c.user.id]}
@@ -561,6 +562,7 @@ export default function MainApp({
           <>
             <ChatHeader
               name={dmProfile.name}
+              photo={dmProfile.photo}
               online={dmProfile.online}
               onBack={() => setView(null)}
               highlight={!!typing[dmProfile.id]}
@@ -665,6 +667,7 @@ export default function MainApp({
           <ProfileView
             key={view.userId}
             socket={socket}
+            token={token}
             userId={view.userId}
             me={me}
             onBack={() => setView(null)}

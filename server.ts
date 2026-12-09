@@ -5,9 +5,9 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
-import { AuthStore, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
+import { AuthStore, passwordProblem, CODE_TTL_MS, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
-import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode } from "./server/notify";
+import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode, CodePurpose } from "./server/notify";
 import { SocialStore, DirectChat, Attachment, Post as SocialPost } from "./server/social";
 import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
@@ -19,6 +19,7 @@ const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), "data", 
 // MasterAPI accepts files up to 10 MB by default.
 const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || (process.env.MASTERAPI_URL && process.env.MASTERAPI_KEY ? 10 : 16);
 const MAX_ABOUT = 140;
+const MAX_LOCATION = 60;
 const MAX_POST = 5000;
 const MAX_TITLE = 120;
 // Test ("dummy") mode: while no email/SMS service is set up, the sign-up code is
@@ -97,7 +98,7 @@ function makeLimiter(limit: number, windowMs: number) {
 }
 
 function publicUser(user: User) {
-  return { id: user.id, name: user.name, email: user.email, phone: user.phone };
+  return { id: user.id, name: user.name, email: user.email, phone: user.phone, photo: user.photo, hasPassword: !!user.passwordHash };
 }
 
 async function startServer() {
@@ -127,6 +128,8 @@ async function startServer() {
   // Codes cost money (SMS) and can be abused, so limit them per device/IP.
   const codeIpLimiter = makeLimiter(10, 3_600_000);
   const verifyLimiter = makeLimiter(20, 10 * 60_000);
+  // Wrong passwords: per device and per account.
+  const passwordLimiter = makeLimiter(10, 15 * 60_000);
   const uploadLimiter = makeLimiter(30, 60_000);
   const searchLimiter = makeLimiter(60, 60_000);
 
@@ -204,6 +207,8 @@ async function startServer() {
       id: user.id,
       name: user.name,
       about: user.about || "",
+      photo: user.photo,
+      location: user.location || "",
       online: isOnline(user.id),
       lastSeenAt: user.lastSeenAt || user.lastSignInAt,
       followers: counts.followers,
@@ -240,7 +245,7 @@ async function startServer() {
   function postView(post: SocialPost) {
     const author = auth.getUser(post.userId);
     const topic = post.topic ? social.getTopic(post.topic) : undefined;
-    return { ...post, authorName: author?.name || "Deleted account", topicName: topic?.name };
+    return { ...post, authorName: author?.name || "Deleted account", authorPhoto: author?.photo, topicName: topic?.name };
   }
 
   function broadcastPresence(userId: string) {
@@ -387,13 +392,31 @@ async function startServer() {
 
     // ---------------- Sign up / sign in with a one-time code ----------------
 
-    socket.on("auth:start", async (data: { contact?: unknown }, ack?: Function) => {
+    /** A profile photo must be an image this user uploaded. */
+    async function photoFor(userId: string, photoId: unknown): Promise<string | null | undefined | false> {
+      if (photoId === undefined) return undefined; // unchanged
+      if (photoId === null || photoId === "") return null; // removed
+      if (!isFileId(photoId)) return false;
+      const meta = await files.meta(photoId).catch(() => null);
+      if (!meta || meta.ownerId !== userId || !meta.type.startsWith("image/")) return false;
+      return meta.id;
+    }
+
+    // purpose "signup": a new account (an email that already has an account with a
+    // password is told to log in). purpose "reset": forgot password (account must exist).
+    socket.on("auth:start", async (data: { contact?: unknown; purpose?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
+      const purpose: CodePurpose = data?.purpose === "reset" ? "reset" : "signup";
       const contact = parseContact(data?.contact);
       if (!contact) return ack({ ok: false, error: "Enter a valid email address, like you@example.com." });
       // Sign-up is by email (one account per email). Phone sign-up can be switched back on.
       if (contact.channel === "sms" && process.env.ALLOW_PHONE_SIGNUP !== "true")
-        return ack({ ok: false, error: "Please sign up with your email address." });
+        return ack({ ok: false, error: "Please use your email address." });
+      const existing = auth.findByContact(contact.value);
+      if (purpose === "signup" && existing?.name && existing.passwordHash)
+        return ack({ ok: false, exists: true, error: "This email already has an account. Log in instead, or use Forgot password." });
+      if (purpose === "reset" && !existing)
+        return ack({ ok: false, noAccount: true, error: "There's no account with this email yet. Sign up instead." });
       const issued = auth.issueCode(contact);
       if (!issued.ok) return ack(issued);
       if (!codeIpLimiter(ip)) {
@@ -401,14 +424,23 @@ async function startServer() {
         return ack({ ok: false, error: "Too many codes asked from this device. Try again later." });
       }
       try {
-        let delivery: "sent" | "logged";
+        let delivery: "sent" | "logged" | "not-ready";
         if (contact.channel === "email" && emailProvider() === "masterapi") {
           const sent = await sendMasterApiCode(contact.value);
           if (sent) auth.markExternal(contact);
-          else console.log(`[signup] Test mode. Code for ${contact.value}: ${issued.code}`);
-          delivery = sent ? "sent" : "logged";
+          delivery = sent ? "sent" : "not-ready";
         } else {
-          delivery = await sendCode(contact.channel, contact.value, issued.code);
+          delivery = await sendCode(contact.channel, contact.value, issued.code, purpose);
+        }
+        if (delivery === "not-ready") {
+          // The email service is set up but can't reach this person yet. Brand-new sign-ups
+          // see the code on screen; an existing account never does (that would let anyone in).
+          if (existing) {
+            auth.cancelCode(contact);
+            return ack({ ok: false, error: "We couldn't email the code right now. Please try again later." });
+          }
+          console.log(`[signup] Test mode. Code for ${contact.value}: ${issued.code}`);
+          delivery = "logged";
         }
         ack({
           ok: true,
@@ -436,7 +468,7 @@ async function startServer() {
       if (typeof ack !== "function") return;
       if (!verifyLimiter(ip)) return ack({ ok: false, error: "Too many tries. Wait a few minutes." });
       const contact = parseContact(data?.contact);
-      if (!contact) return ack({ ok: false, error: "Start again with your email or number." });
+      if (!contact) return ack({ ok: false, error: "Start again with your email." });
       let res: ReturnType<typeof auth.verifyCode>;
       if (auth.isExternal(contact)) {
         // MasterAPI sent this code, so MasterAPI checks it.
@@ -453,7 +485,25 @@ async function startServer() {
         res = auth.verifyCode(contact, data?.code);
       }
       if (!res.ok) return ack(res);
-      console.log(`[signup] ${res.isNew ? "New account" : "Signed in"}: ${contact.value}`);
+      console.log(`[signup] ${res.isNew ? "New account" : "Code accepted"}: ${contact.value}`);
+      ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
+    });
+
+    socket.on("auth:login", async (data: { email?: unknown; password?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const contact = parseContact(data?.email);
+      if (!contact || contact.channel !== "email") return ack({ ok: false, error: "Enter your email address." });
+      if (typeof data?.password !== "string" || !data.password) return ack({ ok: false, error: "Enter your password." });
+      if (!passwordLimiter(ip) || !passwordLimiter(contact.value))
+        return ack({ ok: false, error: "Too many tries. Wait 15 minutes, or use Forgot password." });
+      const res = await auth.logIn(contact.value, data.password.slice(0, 200));
+      if (!res) {
+        const user = auth.findByContact(contact.value);
+        if (user && !user.passwordHash)
+          return ack({ ok: false, error: "This account has no password yet. Tap Forgot password to set one." });
+        return ack({ ok: false, error: "That email and password don't match." });
+      }
+      console.log(`[signup] Logged in: ${contact.value}`);
       ack({ ok: true, token: res.token, user: publicUser(res.user), needsName: !res.user.name });
     });
 
@@ -464,21 +514,48 @@ async function startServer() {
       ack({ ok: true, user: publicUser(user), needsName: !user.name });
     });
 
-    socket.on("auth:profile", (data: { token?: unknown; name?: unknown }, ack?: Function) => {
+    // Finishes sign-up: name (required), password (required if the account has none),
+    // and optional photo, about and location.
+    socket.on(
+      "auth:profile",
+      async (data: { token?: unknown; name?: unknown; about?: unknown; location?: unknown; photoId?: unknown; password?: unknown }, ack?: Function) => {
+        if (typeof ack !== "function") return;
+        const user = auth.userForToken(data?.token);
+        if (!user) return ack({ ok: false, error: "Please sign in again." });
+        const name = cleanText(data?.name, MAX_NAME);
+        if (!name) return ack({ ok: false, error: "Please enter your name." });
+        if (!user.passwordHash || data?.password !== undefined) {
+          const problem = passwordProblem(data?.password);
+          if (problem) return ack({ ok: false, error: problem });
+        }
+        const photo = await photoFor(user.id, data?.photoId);
+        if (photo === false) return ack({ ok: false, error: "That photo couldn't be used. Try another one." });
+        if (typeof data?.password === "string") await auth.setPassword(user.id, data.password, data.token as string);
+        auth.updateProfile(user.id, {
+          name,
+          about: typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined,
+          location: typeof data?.location === "string" ? cleanText(data.location, MAX_LOCATION) : undefined,
+          photo,
+        });
+        const convo = store.getConversation(user.id);
+        if (convo) {
+          store.upsertConversation(user.id, name, user.email, user.phone);
+          pushConversationToOwner(convo);
+        }
+        ack({ ok: true, user: publicUser(user) });
+      },
+    );
+
+    // New password after Forgot password (the code was checked by auth:verify), or a change.
+    socket.on("auth:password", async (data: { token?: unknown; password?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       const user = auth.userForToken(data?.token);
-      if (!user) return ack({ ok: false, error: "Please sign in again." });
-      const name = cleanText(data?.name, MAX_NAME);
-      if (!name) return ack({ ok: false, error: "Please enter your name." });
-      auth.setName(user.id, name);
-      const about = cleanText((data as { about?: unknown })?.about, MAX_ABOUT);
-      if (about || (data as { about?: unknown })?.about === "") auth.updateProfile(user.id, { about });
-      const convo = store.getConversation(user.id);
-      if (convo) {
-        store.upsertConversation(user.id, name, user.email, user.phone);
-        pushConversationToOwner(convo);
-      }
-      ack({ ok: true, user: publicUser(user) });
+      if (!user) return ack({ ok: false, error: "Please start again." });
+      const problem = passwordProblem(data?.password);
+      if (problem) return ack({ ok: false, error: problem });
+      await auth.setPassword(user.id, data.password as string, data.token as string);
+      console.log(`[signup] Password set: ${user.email || user.phone}`);
+      ack({ ok: true, user: publicUser(user), needsName: !user.name });
     });
 
     socket.on("auth:logout", (data: { token?: unknown }) => {
@@ -509,12 +586,18 @@ async function startServer() {
       });
     });
 
-    socket.on("me:update", (data: { name?: unknown; about?: unknown }, ack?: Function) => {
+    socket.on("me:update", async (data: { name?: unknown; about?: unknown; location?: unknown; photoId?: unknown }, ack?: Function) => {
       const user = me();
       if (!user || typeof ack !== "function") return;
       const name = cleanText(data?.name, MAX_NAME);
-      const about = typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined;
-      auth.updateProfile(user.id, { name: name || undefined, about });
+      const photo = await photoFor(user.id, data?.photoId);
+      if (photo === false) return ack({ ok: false, error: "That photo couldn't be used. Try another one." });
+      auth.updateProfile(user.id, {
+        name: name || undefined,
+        about: typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined,
+        location: typeof data?.location === "string" ? cleanText(data.location, MAX_LOCATION) : undefined,
+        photo,
+      });
       if (name) store.getConversation(user.id) && store.upsertConversation(user.id, name, user.email, user.phone);
       ack({ ok: true, me: { ...profileFor(user, user.id), email: user.email, phone: user.phone } });
     });

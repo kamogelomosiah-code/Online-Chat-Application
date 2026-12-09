@@ -10,6 +10,12 @@ export interface User {
   name: string;
   /** Short line under the name, like "Hey there! I'm using Chat." */
   about?: string;
+  /** File id of the profile photo. */
+  photo?: string;
+  /** Where they are, like "Soweto, Johannesburg". */
+  location?: string;
+  /** "scrypt$salt$hash". Missing for accounts made before passwords existed. */
+  passwordHash?: string;
   createdAt: number;
   lastSignInAt: number;
   lastSeenAt?: number;
@@ -38,6 +44,35 @@ const MAX_SENDS_PER_HOUR = 5;
 const MAX_SESSIONS_PER_USER = 10;
 
 const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
+
+export const MIN_PASSWORD = 8;
+
+function scrypt(password: string, salt: string) {
+  return new Promise<Buffer>((resolve, reject) =>
+    crypto.scrypt(password.normalize("NFKC"), salt, 32, (err, key) => (err ? reject(err) : resolve(key))),
+  );
+}
+
+async function hashPassword(password: string) {
+  const salt = crypto.randomBytes(16).toString("hex");
+  return `scrypt$${salt}$${(await scrypt(password, salt)).toString("hex")}`;
+}
+
+async function passwordMatches(password: string, stored: string | undefined) {
+  if (!stored) return false;
+  const [kind, salt, hash] = stored.split("$");
+  if (kind !== "scrypt" || !salt || !hash) return false;
+  const expected = Buffer.from(hash, "hex");
+  const actual = await scrypt(password, salt);
+  return expected.length === actual.length && crypto.timingSafeEqual(expected, actual);
+}
+
+/** Why a password can't be used, or null when it's fine. */
+export function passwordProblem(password: unknown): string | null {
+  if (typeof password !== "string" || password.length < MIN_PASSWORD) return `Use at least ${MIN_PASSWORD} characters for your password.`;
+  if (password.length > 200) return "That password is too long.";
+  return null;
+}
 
 export interface Contact {
   channel: Channel;
@@ -235,13 +270,45 @@ export class AuthStore {
     return this.updateProfile(userId, { name });
   }
 
-  updateProfile(userId: string, patch: { name?: string; about?: string }) {
+  updateProfile(userId: string, patch: { name?: string; about?: string; location?: string; photo?: string | null }) {
     const user = this.data.users[userId];
     if (!user) return null;
     if (patch.name) user.name = patch.name;
     if (patch.about !== undefined) user.about = patch.about;
+    if (patch.location !== undefined) user.location = patch.location;
+    if (patch.photo === null) delete user.photo;
+    else if (patch.photo !== undefined) user.photo = patch.photo;
     this.save();
     return user;
+  }
+
+  // ---- Passwords ----------------------------------------------------
+
+  hasPassword(userId: string) {
+    return !!this.data.users[userId]?.passwordHash;
+  }
+
+  /** Sets a new password. With keepToken, every other device is signed out. */
+  async setPassword(userId: string, password: string, keepToken?: string) {
+    const user = this.data.users[userId];
+    if (!user) return false;
+    user.passwordHash = await hashPassword(password);
+    if (keepToken) {
+      const keep = sha(keepToken);
+      for (const [hash, s] of Object.entries(this.data.sessions)) if (s.userId === userId && hash !== keep) delete this.data.sessions[hash];
+    }
+    this.save();
+    return true;
+  }
+
+  /** Email + password sign-in. Returns a new session, or null if they don't match. */
+  async logIn(email: string, password: string): Promise<{ user: User; token: string } | null> {
+    const user = this.findByContact(email);
+    // Hash anyway when there's no account, so the answer takes the same time.
+    const ok = await passwordMatches(password, user?.passwordHash || "scrypt$00$00");
+    if (!user || !ok) return null;
+    user.lastSignInAt = Date.now();
+    return { user, token: this.createSession(user.id) };
   }
 
   touchLastSeen(userId: string) {

@@ -27,7 +27,13 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 
 export type Channel = "email" | "sms";
 
-export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | null {
+export type CodePurpose = "signup" | "reset";
+
+const emailJsReady = () => !!(env("EMAILJS_TEMPLATE_ID") && env("EMAILJS_PUBLIC_KEY"));
+
+export function emailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | "masterapi" | null {
+  // EmailJS comes first: it sends from your own Gmail (connected in EmailJS) over HTTPS.
+  if (emailJsReady()) return "emailjs";
   // Resend comes first when its key is set on this server. Without EMAIL_FROM it uses
   // Resend's test sender (onboarding@resend.dev), which only reaches the Resend account's own email.
   if (env("RESEND_API_KEY")) return "resend";
@@ -88,16 +94,45 @@ async function check(res: Response, service: string) {
 /** The email service is set up but can't reach this person yet (e.g. Resend without a verified domain). */
 class EmailNotReadyError extends Error {}
 
-async function sendEmail(to: string, code: string) {
+async function sendEmail(to: string, code: string, purpose: CodePurpose) {
   const subject = `${code} is your ${APP_NAME()} code`;
   const text = codeText(code);
+  const why = purpose === "reset" ? "reset your password on" : "finish signing up to";
   const html = `<div style="font-family:system-ui,sans-serif;max-width:420px;margin:auto;padding:24px">
-  <p style="color:#555">Use this code to finish signing up to ${APP_NAME()}:</p>
+  <p style="color:#555">Use this code to ${why} ${APP_NAME()}:</p>
   <p style="font-size:32px;letter-spacing:8px;font-weight:700;color:#4f46e5;margin:16px 0">${code}</p>
   <p style="color:#888;font-size:13px">It expires in 10 minutes. If you didn't ask for it, you can ignore this email.</p>
 </div>`;
 
   const provider = emailProvider();
+  if (provider === "emailjs") {
+    // https://www.emailjs.com/docs/rest-api/send/ (server calls need "Allow EmailJS API for
+    // non-browser applications" switched on in EmailJS: Account > Security).
+    const res = await fetch(env("EMAILJS_API_URL") || "https://api.emailjs.com/api/v1.0/email/send", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        service_id: env("EMAILJS_SERVICE_ID") || "default_service",
+        template_id: env("EMAILJS_TEMPLATE_ID"),
+        user_id: env("EMAILJS_PUBLIC_KEY"),
+        ...(env("EMAILJS_PRIVATE_KEY") ? { accessToken: env("EMAILJS_PRIVATE_KEY") } : {}),
+        template_params: {
+          to_email: to,
+          email: to,
+          code,
+          passcode: code,
+          app_name: APP_NAME(),
+          action: purpose === "reset" ? "reset your password" : "finish signing up",
+          minutes: "10",
+        },
+      }),
+    });
+    if (res.ok) return;
+    const body = (await res.text().catch(() => "")).slice(0, 300);
+    // 4xx means EmailJS isn't set up right yet (template, keys, non-browser calls switched off).
+    if (res.status >= 400 && res.status < 500 && res.status !== 429) throw new EmailNotReadyError(`EmailJS answered ${res.status}: ${body}`);
+    throw new Error(`EmailJS answered ${res.status}: ${body}`);
+  }
   if (provider === "masterapi") throw new Error("MasterAPI codes are sent with sendMasterApiCode");
   if (provider === "resend") {
     await check(
@@ -202,20 +237,25 @@ async function sendSms(to: string, code: string) {
  * Sends the code. Returns "sent" when a real email/SMS went out, or "logged"
  * when no service is set up and the code was only written to the server log.
  */
-export async function sendCode(channel: Channel, to: string, code: string): Promise<"sent" | "logged"> {
+/**
+ * Sends a code. "logged" = no service is set up (test mode). "not-ready" = a service is
+ * set up but couldn't reach this person yet (e.g. EmailJS template or Resend domain not set).
+ */
+export async function sendCode(channel: Channel, to: string, code: string, purpose: CodePurpose = "signup"): Promise<"sent" | "logged" | "not-ready"> {
   if (!providerFor(channel)) {
     console.log(`[signup] No ${channel === "email" ? "email" : "SMS"} service set up. Code for ${to}: ${code}`);
     return "logged";
   }
-  if (channel === "email") {
-    try {
-      await sendEmail(to, code);
-    } catch (err) {
-      if (!(err instanceof EmailNotReadyError)) throw err;
-      console.log(`[signup] Resend can't email ${to} yet (verify a domain in Resend). Test mode. Code: ${code}`);
-      return "logged";
-    }
+  if (channel === "sms") {
+    await sendSms(to, code);
+    return "sent";
   }
-  else await sendSms(to, code);
-  return "sent";
+  try {
+    await sendEmail(to, code, purpose);
+    return "sent";
+  } catch (err) {
+    if (!(err instanceof EmailNotReadyError)) throw err;
+    console.log(`[signup] The email service can't send yet: ${err.message}`);
+    return "not-ready";
+  }
 }

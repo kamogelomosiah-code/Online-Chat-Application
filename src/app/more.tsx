@@ -49,7 +49,7 @@ export function ArticleView({
           {post.title && <h1 className="text-2xl sm:text-3xl font-semibold tracking-tight leading-tight mb-4">{post.title}</h1>}
           <div className="flex items-center gap-3 mb-5">
             <button onClick={() => onOpenProfile(post.userId)} className="cursor-pointer" aria-label={`Open ${post.authorName}'s profile`}>
-              <Avatar name={post.authorName} size="md" />
+              <Avatar name={post.authorName} photo={post.authorPhoto} size="md" />
             </button>
             <div className="flex-1 min-w-0">
               <button onClick={() => onOpenProfile(post.userId)} className="font-medium hover:underline cursor-pointer">
@@ -114,7 +114,7 @@ export function ContactsView({
       onClick={() => onMessage(u.id)}
       className="w-full flex items-center gap-3 pl-4 pr-4 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer"
     >
-      <Avatar name={u.name} size="lg" online={u.online} />
+      <Avatar name={u.name} photo={u.photo} size="lg" online={u.online} />
       <div className="flex-1 min-w-0 py-3 border-b border-zinc-100 dark:border-zinc-800">
         <div className="truncate text-[16px]">{u.name}</div>
         <div className="text-sm text-zinc-500 truncate">{u.about || (u.online ? 'online' : 'Tap to chat')}</div>

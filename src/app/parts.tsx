@@ -46,7 +46,7 @@ export function PersonRow({
       onKeyDown={(e) => e.key === 'Enter' && onOpen(user)}
       className="w-full flex items-center gap-3 pl-3 pr-4 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer"
     >
-      <Avatar name={user.name} size="lg" online={user.online} />
+      <Avatar name={user.name} photo={user.photo} size="lg" online={user.online} />
       <div className="flex-1 min-w-0 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="truncate text-[16px]">{user.name}</div>
@@ -84,7 +84,7 @@ export function PostCard({
     <article className="max-w-2xl mx-auto w-full bg-white dark:bg-zinc-900 border-b border-zinc-100 dark:border-zinc-800 px-4 py-3">
       <header className="flex items-center gap-3 mb-2">
         <button onClick={onOpenAuthor} className="cursor-pointer" aria-label={`Open ${post.authorName}'s profile`}>
-          <Avatar name={post.authorName} size="md" />
+          <Avatar name={post.authorName} photo={post.authorPhoto} size="md" />
         </button>
         <div className="flex-1 min-w-0">
           <button onClick={onOpenAuthor} className="font-medium hover:underline cursor-pointer truncate block max-w-full text-left">
