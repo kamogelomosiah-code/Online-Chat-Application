@@ -1,8 +1,9 @@
-import { ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
+import { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, KeyRound, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowLeft, Camera, KeyRound, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
 import { request } from './lib/socket';
+import { shrinkImage, uploadFile } from './lib/upload';
 import { Ack, UserProfile } from './types';
 import { Avatar } from './components/Avatar';
 
@@ -234,12 +235,12 @@ export function SignUp({
     }
   };
 
-  const saveName = async (name: string) => {
+  const saveName = async (profile: ProfileInput) => {
     if (!socket || !token) return;
     setBusy(true);
     setError(null);
     try {
-      const res = await request<Ack & { user: UserProfile }>(socket, 'auth:profile', { token, name });
+      const res = await request<Ack & { user: UserProfile }>(socket, 'auth:profile', { token, ...profile });
       if (!res.ok) return setError(res.error || 'Could not save your name.');
       onSignedIn(token, res.user, false);
     } catch (err) {
@@ -388,7 +389,7 @@ export function SignUp({
             </>
           )}
 
-          {step === 'name' && <NameStep busy={busy} error={error} onSave={saveName} />}
+          {step === 'name' && token && <NameStep token={token} busy={busy} error={error} setError={setError} onSave={saveName} />}
         </motion.div>
       </AnimatePresence>
     </div>
@@ -518,32 +519,110 @@ function CodeInput({ onComplete, disabled }: { onComplete: (code: string) => Pro
   );
 }
 
-function NameStep({ busy, error, onSave }: { busy: boolean; error: string | null; onSave: (name: string) => void }) {
+interface ProfileInput {
+  name: string;
+  about: string;
+  location: string;
+  photoId?: string;
+}
+
+/** Last sign-up step: name, plus an optional photo, about and where you are. */
+function NameStep({
+  token,
+  busy,
+  error,
+  setError,
+  onSave,
+}: {
+  token: string;
+  busy: boolean;
+  error: string | null;
+  setError: (e: string | null) => void;
+  onSave: (p: ProfileInput) => void;
+}) {
   const [name, setName] = useState('');
+  const [about, setAbout] = useState('');
+  const [location, setLocation] = useState('');
+  const [photo, setPhoto] = useState<{ id: string; preview: string } | null>(null);
+  const [uploading, setUploading] = useState(false);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const pickPhoto = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return setError('Please choose a photo.');
+    setUploading(true);
+    setError(null);
+    try {
+      const small = await shrinkImage(file);
+      const id = await uploadFile(token, small, 'profile.jpg');
+      setPhoto({ id, preview: URL.createObjectURL(small) });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setUploading(false);
+    }
+  };
+
   const submit = (e: FormEvent) => {
     e.preventDefault();
-    if (name.trim()) onSave(name.trim());
+    if (name.trim()) onSave({ name: name.trim(), about: about.trim(), location: location.trim(), photoId: photo?.id });
   };
+  const label = 'text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block';
   return (
     <>
-      <div className="mb-5">
-        {name.trim() ? (
-          <Avatar name={name.trim()} size="xl" />
-        ) : (
-          <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-400 flex items-center justify-center">
-            <UserRound size={28} />
-          </div>
-        )}
-      </div>
       <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Your account is ready</h2>
-      <p className="text-zinc-500 mb-6 leading-relaxed">Last step: what name should people see when you chat?</p>
+      <p className="text-zinc-500 mb-5 leading-relaxed">Set up your profile. Only your name is needed.</p>
       <form onSubmit={submit} className="space-y-3">
+        <div className="flex items-center gap-4 mb-2">
+          <button
+            type="button"
+            onClick={() => fileRef.current?.click()}
+            className="relative cursor-pointer"
+            aria-label="Add a profile photo"
+            title="Add a profile photo"
+          >
+            {name.trim() || photo ? (
+              <Avatar name={name.trim() || '?'} photo={photo?.preview} size="xl" />
+            ) : (
+              <div className="w-16 h-16 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-400 flex items-center justify-center">
+                <UserRound size={28} />
+              </div>
+            )}
+            <span className="absolute -bottom-1 -right-1 w-7 h-7 rounded-full bg-accent text-white flex items-center justify-center ring-2 ring-white dark:ring-zinc-900">
+              <Camera size={14} />
+            </span>
+          </button>
+          <div className="text-sm text-zinc-500">
+            {uploading ? (
+              'Uploading photo…'
+            ) : photo ? (
+              <button type="button" onClick={() => setPhoto(null)} className="text-rose-500 hover:underline cursor-pointer">
+                Remove photo
+              </button>
+            ) : (
+              <button type="button" onClick={() => fileRef.current?.click()} className={secondaryLink}>
+                Add a profile photo
+              </button>
+            )}
+          </div>
+          <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={pickPhoto} />
+        </div>
         <label className="block">
-          <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Your name</span>
-          <input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Thabo" maxLength={40} autoFocus />
+          <span className={label}>Your name</span>
+          <input className={field} value={name} onChange={(e) => setName(e.target.value)} placeholder="e.g. Thabo Mokoena" maxLength={40} autoFocus />
+        </label>
+        <label className="block">
+          <span className={label}>About you (optional)</span>
+          <input className={field} value={about} onChange={(e) => setAbout(e.target.value)} placeholder="e.g. Music lover, Jozi events" maxLength={140} />
+        </label>
+        <label className="block">
+          <span className={label}>Where are you? (optional)</span>
+          <input className={field} value={location} onChange={(e) => setLocation(e.target.value)} placeholder="e.g. Soweto, Johannesburg" maxLength={60} />
         </label>
         {error && <p className="text-sm text-rose-500">{error}</p>}
-        <button type="submit" disabled={!name.trim() || busy} className={primaryButton}>
+        <button type="submit" disabled={!name.trim() || busy || uploading} className={primaryButton}>
           {busy ? 'Saving…' : 'Start chatting'}
         </button>
       </form>

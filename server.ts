@@ -19,6 +19,7 @@ const UPLOADS_DIR = process.env.UPLOADS_DIR || path.join(process.cwd(), "data", 
 // MasterAPI accepts files up to 10 MB by default.
 const MAX_FILE_MB = Number(process.env.MAX_FILE_MB) || (process.env.MASTERAPI_URL && process.env.MASTERAPI_KEY ? 10 : 16);
 const MAX_ABOUT = 140;
+const MAX_LOCATION = 60;
 const MAX_POST = 5000;
 const MAX_TITLE = 120;
 const MAX_TEXT = 4000;
@@ -93,7 +94,7 @@ function makeLimiter(limit: number, windowMs: number) {
 }
 
 function publicUser(user: User) {
-  return { id: user.id, name: user.name, email: user.email, phone: user.phone };
+  return { id: user.id, name: user.name, email: user.email, phone: user.phone, photo: user.photo };
 }
 
 async function startServer() {
@@ -203,6 +204,8 @@ async function startServer() {
       id: user.id,
       name: user.name,
       about: user.about || "",
+      photo: user.photo,
+      location: user.location || "",
       online: isOnline(user.id),
       lastSeenAt: user.lastSeenAt || user.lastSignInAt,
       followers: counts.followers,
@@ -239,7 +242,7 @@ async function startServer() {
   function postView(post: SocialPost) {
     const author = auth.getUser(post.userId);
     const topic = post.topic ? social.getTopic(post.topic) : undefined;
-    return { ...post, authorName: author?.name || "Deleted account", topicName: topic?.name };
+    return { ...post, authorName: author?.name || "Deleted account", authorPhoto: author?.photo, topicName: topic?.name };
   }
 
   function broadcastPresence(userId: string) {
@@ -526,15 +529,31 @@ async function startServer() {
       ack({ ok: true, user: publicUser(user), needsName: !user.name });
     });
 
-    socket.on("auth:profile", (data: { token?: unknown; name?: unknown }, ack?: Function) => {
+    /** A profile photo must be an image this user uploaded. */
+    async function photoFor(userId: string, photoId: unknown): Promise<string | null | undefined | false> {
+      if (photoId === undefined) return undefined; // unchanged
+      if (photoId === null || photoId === "") return null; // removed
+      if (!isFileId(photoId)) return false;
+      const meta = await files.meta(photoId).catch(() => null);
+      if (!meta || meta.ownerId !== userId || !meta.type.startsWith("image/")) return false;
+      return meta.id;
+    }
+
+    // Finishes sign-up: name (required), and optional photo, about and location.
+    socket.on("auth:profile", async (data: { token?: unknown; name?: unknown; about?: unknown; location?: unknown; photoId?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       const user = auth.userForToken(data?.token);
       if (!user) return ack({ ok: false, error: "Please sign in again." });
       const name = cleanText(data?.name, MAX_NAME);
       if (!name) return ack({ ok: false, error: "Please enter your name." });
-      auth.setName(user.id, name);
-      const about = cleanText((data as { about?: unknown })?.about, MAX_ABOUT);
-      if (about || (data as { about?: unknown })?.about === "") auth.updateProfile(user.id, { about });
+      const photo = await photoFor(user.id, data?.photoId);
+      if (photo === false) return ack({ ok: false, error: "That photo couldn't be used. Try another one." });
+      auth.updateProfile(user.id, {
+        name,
+        about: typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined,
+        location: typeof data?.location === "string" ? cleanText(data.location, MAX_LOCATION) : undefined,
+        photo,
+      });
       const convo = store.getConversation(user.id);
       if (convo) {
         store.upsertConversation(user.id, name, user.email, user.phone);
@@ -571,12 +590,18 @@ async function startServer() {
       });
     });
 
-    socket.on("me:update", (data: { name?: unknown; about?: unknown }, ack?: Function) => {
+    socket.on("me:update", async (data: { name?: unknown; about?: unknown; location?: unknown; photoId?: unknown }, ack?: Function) => {
       const user = me();
       if (!user || typeof ack !== "function") return;
       const name = cleanText(data?.name, MAX_NAME);
-      const about = typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined;
-      auth.updateProfile(user.id, { name: name || undefined, about });
+      const photo = await photoFor(user.id, data?.photoId);
+      if (photo === false) return ack({ ok: false, error: "That photo couldn't be used. Try another one." });
+      auth.updateProfile(user.id, {
+        name: name || undefined,
+        about: typeof data?.about === "string" ? cleanText(data.about, MAX_ABOUT) : undefined,
+        location: typeof data?.location === "string" ? cleanText(data.location, MAX_LOCATION) : undefined,
+        photo,
+      });
       if (name) store.getConversation(user.id) && store.upsertConversation(user.id, name, user.email, user.phone);
       ack({ ok: true, me: { ...profileFor(user, user.id), email: user.email, phone: user.phone } });
     });

@@ -6,6 +6,7 @@ import { Ticks } from './Ticks';
 /** The coloured bar at the top of the chat list and of a conversation. */
 export function ChatHeader({
   name,
+  photo,
   subtitle,
   online,
   onBack,
@@ -13,6 +14,7 @@ export function ChatHeader({
   highlight,
 }: {
   name: string;
+  photo?: string;
   subtitle?: ReactNode;
   online?: boolean;
   onBack?: () => void;
@@ -26,7 +28,7 @@ export function ChatHeader({
           <ArrowLeft size={20} />
         </button>
       )}
-      <Avatar name={name} size="md" online={online} />
+      <Avatar name={name} photo={photo} size="md" online={online} />
       <div className="flex-1 min-w-0">
         <h2 className="font-medium leading-tight truncate">{name}</h2>
         {subtitle && <p className={`text-xs truncate ${highlight ? 'text-accent font-medium' : 'text-zinc-500 dark:text-zinc-400'}`}>{subtitle}</p>}
@@ -52,6 +54,7 @@ export function IconButton({ onClick, title, children, danger }: { onClick: () =
 /** One row in the chat list. */
 export function ChatListItem({
   name,
+  photo,
   online,
   preview,
   time,
@@ -63,6 +66,7 @@ export function ChatListItem({
   onClick,
 }: {
   name: string;
+  photo?: string;
   online?: boolean;
   preview?: string;
   time?: string;
@@ -80,7 +84,7 @@ export function ChatListItem({
         active ? 'bg-zinc-100 dark:bg-zinc-800' : 'hover:bg-zinc-50 dark:hover:bg-zinc-800/50'
       }`}
     >
-      <Avatar name={name} size="lg" online={online} />
+      <Avatar name={name} photo={photo} size="lg" online={online} />
       <div className="flex-1 min-w-0 py-3 border-b border-zinc-100 dark:border-zinc-800">
         <div className="flex items-baseline gap-2">
           <span className="truncate text-[16px] text-zinc-900 dark:text-zinc-100">{name}</span>

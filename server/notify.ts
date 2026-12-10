@@ -6,6 +6,8 @@
  * in the browser or written to application logs.
  *
  * Email (first one that is set up wins):
+ *   0. EMAILJS_TEMPLATE_ID + EMAILJS_PUBLIC_KEY (+ EMAILJS_PRIVATE_KEY, EMAILJS_SERVICE_ID)
+ *      -> EmailJS (https://www.emailjs.com), sends from your own Gmail over HTTPS
  *   1. RESEND_API_KEY + EMAIL_FROM            -> Resend (https://resend.com), needs your own domain
  *   2. BREVO_API_KEY + EMAIL_FROM             -> Brevo (https://www.brevo.com), free 300 emails a day;
  *      EMAIL_FROM must be a sender you verified in Brevo
@@ -27,7 +29,10 @@ const APP_NAME = () => env("APP_NAME") || "Chat";
 
 export type Channel = "email" | "sms";
 
-export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | null {
+const emailJsReady = () => !!(env("EMAILJS_TEMPLATE_ID") && env("EMAILJS_PUBLIC_KEY"));
+
+export function emailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | "masterapi" | null {
+  if (emailJsReady()) return "emailjs";
   // Resend comes first when its key is set on this server. Without EMAIL_FROM it uses
   // Resend's test sender (onboarding@resend.dev), which only reaches the Resend account's own email.
   if (env("RESEND_API_KEY")) return "resend";
@@ -37,7 +42,8 @@ export function emailProvider(): "resend" | "brevo" | "smtp" | "masterapi" | nul
   return null;
 }
 
-function directEmailProvider(): "resend" | "brevo" | "smtp" | null {
+function directEmailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | null {
+  if (emailJsReady()) return "emailjs";
   if (env("RESEND_API_KEY")) return "resend";
   if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
   if (env("SMTP_HOST") && env("SMTP_USER") && env("SMTP_PASS")) return "smtp";
@@ -92,6 +98,27 @@ async function check(res: Response, service: string) {
 
 // ---------------- Email ----------------
 
+/**
+ * Sends through EmailJS's REST API (https://www.emailjs.com/docs/rest-api/send/).
+ * One template serves every email: it uses {{to_email}}, {{subject}} and {{message}}
+ * ({{code}}, {{link}} and {{app_name}} are sent too). Server calls need "Allow EmailJS
+ * API for non-browser applications" switched on in EmailJS (Account > Security).
+ */
+async function sendViaEmailJs(to: string, p: { subject: string; message: string; code?: string; link?: string }) {
+  const res = await fetch(env("EMAILJS_API_URL") || "https://api.emailjs.com/api/v1.0/email/send", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({
+      service_id: env("EMAILJS_SERVICE_ID") || "default_service",
+      template_id: env("EMAILJS_TEMPLATE_ID"),
+      user_id: env("EMAILJS_PUBLIC_KEY"),
+      ...(env("EMAILJS_PRIVATE_KEY") ? { accessToken: env("EMAILJS_PRIVATE_KEY") } : {}),
+      template_params: { to_email: to, email: to, app_name: APP_NAME(), code: "", link: "", ...p },
+    }),
+  });
+  if (!res.ok) throw new Error(`EmailJS answered ${res.status}: ${(await res.text().catch(() => "")).slice(0, 300)}`);
+}
+
 async function sendEmail(to: string, code: string) {
   const subject = `${code} is your ${APP_NAME()} code`;
   const text = codeText(code);
@@ -103,6 +130,7 @@ async function sendEmail(to: string, code: string) {
 
   const provider = directEmailProvider();
   if (!provider) throw new Error("No direct email service is configured");
+  if (provider === "emailjs") return sendViaEmailJs(to, { subject, message: text, code });
   if (provider === "resend") {
     await check(
       await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
@@ -155,6 +183,7 @@ export async function sendPasswordResetEmail(to: string, resetUrl: string) {
 </div>`;
   const provider = directEmailProvider();
   if (!provider) throw new Error("No direct email service is configured for password reset");
+  if (provider === "emailjs") return sendViaEmailJs(to, { subject, message: text, link: resetUrl });
   if (provider === "resend") {
     await check(await fetch(env("RESEND_API_URL") || "https://api.resend.com/emails", {
       method: "POST",

@@ -13,6 +13,10 @@ export interface User {
   name: string;
   /** Short line under the name, like "Hey there! I'm using Chat." */
   about?: string;
+  /** File id of the profile photo. */
+  photo?: string;
+  /** Where they are, like "Soweto, Johannesburg". */
+  location?: string;
   createdAt: number;
   lastSignInAt: number;
   lastSeenAt?: number;
@@ -320,11 +324,14 @@ export class AuthStore {
     return this.updateProfile(userId, { name });
   }
 
-  updateProfile(userId: string, patch: { name?: string; about?: string }) {
+  updateProfile(userId: string, patch: { name?: string; about?: string; location?: string; photo?: string | null }) {
     const user = this.data.users[userId];
     if (!user) return null;
     if (patch.name) user.name = patch.name;
     if (patch.about !== undefined) user.about = patch.about;
+    if (patch.location !== undefined) user.location = patch.location;
+    if (patch.photo === null) delete user.photo;
+    else if (patch.photo !== undefined) user.photo = patch.photo;
     this.save();
     return user;
   }

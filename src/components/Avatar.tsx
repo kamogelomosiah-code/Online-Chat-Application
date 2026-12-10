@@ -1,4 +1,5 @@
 import { hashCode } from '../lib/utils';
+import { fileUrl } from '../lib/upload';
 
 const PALETTE = [
   'bg-indigo-500', 'bg-sky-500', 'bg-emerald-500', 'bg-amber-500',
@@ -7,6 +8,8 @@ const PALETTE = [
 
 interface AvatarProps {
   name: string;
+  /** Profile photo: a file id, or a full/blob URL. */
+  photo?: string;
   size?: 'sm' | 'md' | 'lg' | 'xl';
   online?: boolean;
   className?: string;
@@ -19,16 +22,25 @@ const SIZES = {
   xl: 'w-16 h-16 text-xl',
 };
 
-export function Avatar({ name, size = 'md', online, className = '' }: AvatarProps) {
+export function Avatar({ name, photo, size = 'md', online, className = '' }: AvatarProps) {
   const clean = (name || '?').trim();
   const parts = clean.split(/\s+/);
   const initials = (parts.length > 1 ? parts[0][0] + parts[1][0] : clean.slice(0, 2)).toUpperCase();
   const color = PALETTE[hashCode(clean) % PALETTE.length];
   return (
     <div className={`relative shrink-0 ${className}`}>
-      <div className={`${SIZES[size]} ${color} rounded-full flex items-center justify-center font-semibold text-white select-none`}>
-        {initials}
-      </div>
+      {photo ? (
+        <img
+          src={/^(blob:|data:|https?:|\/)/.test(photo) ? fileUrl(photo) : fileUrl(`/files/${photo}`)}
+          alt=""
+          className={`${SIZES[size]} rounded-full object-cover bg-zinc-200 dark:bg-zinc-700`}
+          draggable={false}
+        />
+      ) : (
+        <div className={`${SIZES[size]} ${color} rounded-full flex items-center justify-center font-semibold text-white select-none`}>
+          {initials}
+        </div>
+      )}
       {online !== undefined && (
         <span
           className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white dark:ring-zinc-900 ${online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`}

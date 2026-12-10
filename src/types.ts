@@ -57,6 +57,8 @@ export interface Ack {
 export interface UserProfile {
   id: string;
   name: string;
+  photo?: string;
+  hasPassword?: boolean;
   email?: string;
   phone?: string;
 }
@@ -66,6 +68,9 @@ export interface PublicProfile {
   id: string;
   name: string;
   about: string;
+  /** File id of the profile photo. */
+  photo?: string;
+  location?: string;
   online: boolean;
   lastSeenAt: number;
   followers: number;
@@ -93,6 +98,7 @@ export interface Post {
   id: string;
   userId: string;
   authorName: string;
+  authorPhoto?: string;
   title?: string;
   topic?: string;
   topicName?: string;

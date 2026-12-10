@@ -23,16 +23,21 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
 
+### Profiles and appearance
+
+At sign-up, after the password, people choose a name and can add a profile photo, a short "about" and where they are; all of these can be changed later in Edit profile. Photos are shrunk to 512px before upload. The palette icon opens Appearance: 8 colours, light or dark, and text size, saved on that device.
+
 ### Email verification and password resets
 
-Configure a real email provider before launching. If delivery is unavailable, signup and password reset fail rather than exposing codes or reset links. Set `APP_URL` to the public HTTPS address of the deployed app; reset links are built from this value. MasterAPI can send signup verification codes, but password-reset links require Resend, Brevo, or SMTP.
+Configure a real email provider before launching. If delivery is unavailable, signup and password reset fail rather than exposing codes or reset links. Set `APP_URL` to the public HTTPS address of the deployed app; reset links are built from this value. MasterAPI can send signup verification codes, but password-reset links require EmailJS, Resend, Brevo, or SMTP.
 
 | Service | What to set | Good for |
 | --- | --- | --- |
 | Brevo | `BREVO_API_KEY`, `EMAIL_FROM` (a sender you verified in Brevo) | Free 300 emails a day, no domain needed |
 | MasterAPI | `MASTERAPI_URL`, `MASTERAPI_KEY` (Gmail set up on MasterAPI) | Email codes from your own Gmail, through your own backend |
 | Gmail | `SMTP_HOST=smtp.gmail.com`, `SMTP_PORT=465`, `SMTP_USER`, `SMTP_PASS` (a Google [App password](https://myaccount.google.com/apppasswords)) | Free email, no domain needed, about 500 emails a day |
-| Resend (used first when set) | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Transactional verification and reset emails |
+| EmailJS (used first when set) | `EMAILJS_TEMPLATE_ID`, `EMAILJS_PUBLIC_KEY`, `EMAILJS_PRIVATE_KEY`, optional `EMAILJS_SERVICE_ID` (default `default_service`) | Sends codes and reset links from your own Gmail, free 200 emails a month. Template: To Email `{{to_email}}`, Subject `{{subject}}`, Content `{{message}}`. Turn on "Allow EmailJS API for non-browser applications" (Account > Security) |
+| Resend | `RESEND_API_KEY`, `EMAIL_FROM` (an address on a domain you verified in Resend) | Transactional verification and reset emails |
 | SMSPortal / Twilio | SMS provider settings | Legacy phone sign-in only when `ALLOW_PHONE_SIGNUP=true` |
 
 Codes expire after 10 minutes, allow 5 wrong tries, can be resent after 30 seconds, and each address can get at most 5 codes an hour. Password reset links expire after 30 minutes and can only be used once.

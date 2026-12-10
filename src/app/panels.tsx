@@ -1,10 +1,10 @@
 import { ChangeEvent, FormEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
-import { ArrowLeft, Image as ImageIcon, MessageCircle, Pencil, Plus, Search, X } from 'lucide-react';
+import { ArrowLeft, Camera, Image as ImageIcon, MapPin, MessageCircle, Pencil, Plus, Search, X } from 'lucide-react';
 import { Avatar } from '../components/Avatar';
 import { Ack, FeedMode, Me, Post, PublicProfile, Topic } from '../types';
 import { request } from '../lib/socket';
-import { uploadFile } from '../lib/upload';
+import { shrinkImage, uploadFile } from '../lib/upload';
 import { formatLastSeen } from '../lib/utils';
 import { FollowButton, PersonRow, PostCard, SectionNote, inputClass } from './parts';
 
@@ -125,7 +125,7 @@ export function FeedPanel({
             onClick={() => setWriting(true)}
             className="w-full flex items-center gap-3 bg-white dark:bg-zinc-900 px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 text-left cursor-pointer"
           >
-            <Avatar name={me.name} size="md" />
+            <Avatar name={me.name} photo={me.photo} size="md" />
             <span className="flex-1 rounded-full bg-zinc-100 dark:bg-zinc-800 px-4 py-2.5 text-zinc-400 text-[15px]">
               Share what's happening{current ? ` in ${current.name}` : ''}…
             </span>
@@ -258,7 +258,7 @@ function PostComposer({
   return (
     <form onSubmit={submit} className="bg-white dark:bg-zinc-900 px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 space-y-2.5">
       <div className="flex items-center gap-3">
-        <Avatar name={me.name} size="md" />
+        <Avatar name={me.name} photo={me.photo} size="md" />
         <span className="font-medium flex-1">New post</span>
         <button type="button" onClick={onCancel} className="p-1.5 text-zinc-400 hover:text-zinc-700 cursor-pointer" aria-label="Cancel">
           <X size={18} />
@@ -414,6 +414,7 @@ export function PeoplePanel({
 
 export function ProfileView({
   socket,
+  token,
   userId,
   me,
   onBack,
@@ -425,6 +426,7 @@ export function ProfileView({
   feedVersion,
 }: {
   socket: Socket;
+  token: string;
   onOpenProfile: (userId: string) => void;
   userId: string;
   me: Me;
@@ -472,7 +474,7 @@ export function ProfileView({
     setList((l) => (l ? { ...l, users: l.users.map((x) => (x.id === next.id ? next : x)) } : l));
   };
 
-  const shown = isMe && user ? { ...user, name: me.name, about: me.about } : user;
+  const shown = isMe && user ? { ...user, name: me.name, about: me.about, photo: me.photo, location: me.location } : user;
 
   return (
     <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-900">
@@ -495,15 +497,20 @@ export function ProfileView({
           shown && (
             <>
               <section className="flex flex-col items-center text-center px-6 pt-8 pb-5 border-b border-zinc-100 dark:border-zinc-800">
-                <Avatar name={shown.name} size="xl" className="scale-125 mb-4" />
+                <Avatar name={shown.name} photo={shown.photo} size="xl" className="scale-125 mb-4" />
                 {editing && isMe ? (
-                  <EditProfile socket={socket} me={me} onDone={(m) => (m && onMeUpdated(m), setEditing(false))} />
+                  <EditProfile socket={socket} token={token} me={me} onDone={(m) => (m && onMeUpdated(m), setEditing(false))} />
                 ) : (
                   <>
                     <h1 className="text-2xl font-semibold tracking-tight">{shown.name}</h1>
                     {isMe && <p className="text-sm text-zinc-500 mt-0.5">{me.phone || me.email}</p>}
                     {!isMe && <p className="text-xs text-zinc-500 mt-0.5">{shown.online ? 'online' : formatLastSeen(shown.lastSeenAt)}</p>}
                     {shown.about && <p className="mt-2 text-zinc-600 dark:text-zinc-300 max-w-sm">{shown.about}</p>}
+                    {shown.location && (
+                      <p className="mt-1 text-sm text-zinc-500 flex items-center gap-1">
+                        <MapPin size={14} /> {shown.location}
+                      </p>
+                    )}
                   </>
                 )}
                 <div className="flex gap-8 mt-5 text-sm">
@@ -564,26 +571,62 @@ export function ProfileView({
   );
 }
 
-function EditProfile({ socket, me, onDone }: { socket: Socket; me: Me; onDone: (m: Me | null) => void }) {
+function EditProfile({ socket, token, me, onDone }: { socket: Socket; token: string; me: Me; onDone: (m: Me | null) => void }) {
   const [name, setName] = useState(me.name);
   const [about, setAbout] = useState(me.about);
+  const [location, setLocation] = useState(me.location || '');
+  const [photo, setPhoto] = useState<{ id: string | null; preview?: string } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const fileRef = useRef<HTMLInputElement>(null);
+
+  const pickPhoto = async (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    e.target.value = '';
+    if (!file) return;
+    if (!file.type.startsWith('image/')) return setError('Please choose a photo.');
+    setBusy(true);
+    setError(null);
+    try {
+      const small = await shrinkImage(file);
+      const id = await uploadFile(token, small, 'profile.jpg');
+      setPhoto({ id, preview: URL.createObjectURL(small) });
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const save = async (e: FormEvent) => {
     e.preventDefault();
     if (!name.trim()) return setError('Please enter your name.');
     setBusy(true);
-    const res = await request<Ack & { me: Me }>(socket, 'me:update', { name: name.trim(), about: about.trim() }).catch((err) => ({
-      ok: false,
-      error: err.message,
-      me: me,
-    }));
+    const res = await request<Ack & { me: Me }>(socket, 'me:update', {
+      name: name.trim(),
+      about: about.trim(),
+      location: location.trim(),
+      ...(photo ? { photoId: photo.id } : {}),
+    }).catch((err) => ({ ok: false, error: err.message, me }));
     setBusy(false);
     if (!res.ok) return setError(res.error || 'Could not save.');
     onDone(res.me);
   };
+  const shownPhoto = photo ? photo.preview : me.photo;
   return (
     <form onSubmit={save} className="w-full max-w-sm space-y-2 text-left">
+      <div className="flex items-center justify-center gap-3 pb-2 text-sm">
+        <button type="button" onClick={() => fileRef.current?.click()} className="flex items-center gap-1.5 text-accent font-medium hover:underline cursor-pointer">
+          <Camera size={15} /> {shownPhoto ? 'Change photo' : 'Add photo'}
+        </button>
+        {shownPhoto && (
+          <button type="button" onClick={() => setPhoto({ id: null })} className="text-rose-500 hover:underline cursor-pointer">
+            Remove
+          </button>
+        )}
+        <input ref={fileRef} type="file" accept="image/*" className="hidden" onChange={pickPhoto} />
+      </div>
+      {photo?.preview && <p className="text-xs text-center text-zinc-500">New photo ready. Tap Save to use it.</p>}
       <label className="block text-sm text-zinc-500">
         Name
         <input className={`${inputClass} mt-1`} value={name} onChange={(e) => setName(e.target.value)} maxLength={40} autoFocus />
@@ -591,6 +634,10 @@ function EditProfile({ socket, me, onDone }: { socket: Socket; me: Me; onDone: (
       <label className="block text-sm text-zinc-500">
         About
         <input className={`${inputClass} mt-1`} value={about} onChange={(e) => setAbout(e.target.value)} maxLength={140} placeholder="Hey there! I'm on Chat." />
+      </label>
+      <label className="block text-sm text-zinc-500">
+        Where are you?
+        <input className={`${inputClass} mt-1`} value={location} onChange={(e) => setLocation(e.target.value)} maxLength={60} placeholder="e.g. Soweto, Johannesburg" />
       </label>
       {error && <p className="text-xs text-rose-500">{error}</p>}
       <div className="flex gap-2 pt-1">

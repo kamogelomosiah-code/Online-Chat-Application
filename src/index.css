@@ -7,16 +7,16 @@
 :root {
   --panel: #f4f4f8;
   --panel-soft: #f8f8fb;
-  --bubble-out: #e3e1ff;
+  --bubble-out: color-mix(in srgb, var(--color-accent) 15%, white);
   --bubble-in: #ffffff;
   --wallpaper: #ecebf4;
-  --wallpaper-dot: rgb(79 70 229 / 0.07);
+  --wallpaper-dot: color-mix(in srgb, var(--color-accent) 8%, transparent);
 }
 
 .dark {
   --panel: #1c1c22;
   --panel-soft: #18181d;
-  --bubble-out: #3b3790;
+  --bubble-out: color-mix(in srgb, var(--color-accent) 55%, #18181b);
   --bubble-in: #27272a;
   --wallpaper: #0f0f13;
   --wallpaper-dot: rgb(255 255 255 / 0.035);

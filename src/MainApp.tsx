@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
-import { Headset, LogOut, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
+import { Headset, LogOut, Palette, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
 import { AppFrame } from './components/AppFrame';
 import { Avatar } from './components/Avatar';
 import { ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
@@ -10,6 +10,7 @@ import { ThemeToggle } from './components/ThemeToggle';
 import { FeedPanel, PeoplePanel, ProfileView } from './app/panels';
 import { SectionNote } from './app/parts';
 import { ArticleView, ContactsView } from './app/more';
+import { AppearanceView } from './app/appearance';
 import { request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
 import { uploadFile } from './lib/upload';
@@ -22,7 +23,8 @@ type View =
   | { kind: 'support' }
   | { kind: 'profile'; userId: string }
   | { kind: 'post'; post: Post }
-  | { kind: 'contacts' };
+  | { kind: 'contacts' }
+  | { kind: 'appearance' };
 
 interface HelloResponse extends Ack {
   me: Me;
@@ -417,12 +419,15 @@ export default function MainApp({
       >
         <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
           <button onClick={() => openProfile(me.id)} title="My profile" aria-label="My profile" className="cursor-pointer">
-            <Avatar name={me.name} size="md" />
+            <Avatar name={me.name} photo={me.photo} size="md" />
           </button>
           <span className="flex-1 font-semibold text-accent text-lg truncate">{appName}</span>
           <div className="flex items-center gap-0.5 text-zinc-500 dark:text-zinc-400">
             <IconButton onClick={() => setSoundOn(!soundOn)} title={soundOn ? 'Mute sounds' : 'Turn sounds on'}>
               {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+            </IconButton>
+            <IconButton onClick={() => setView({ kind: 'appearance' })} title="Appearance: colour, theme, text size">
+              <Palette size={20} />
             </IconButton>
             <ThemeToggle theme={theme} onToggle={toggleTheme} />
             <IconButton onClick={onSignOut} title="Sign out on this device" danger>
@@ -472,7 +477,7 @@ export default function MainApp({
                         className="w-16 shrink-0 flex flex-col items-center gap-1 cursor-pointer group"
                         title={`Chat with ${f.name}`}
                       >
-                        <Avatar name={f.name} size="lg" online={updated[f.id]?.online ?? f.online} />
+                        <Avatar name={f.name} photo={f.photo} size="lg" online={updated[f.id]?.online ?? f.online} />
                         <span className="text-xs text-zinc-600 dark:text-zinc-300 truncate w-full text-center group-hover:text-accent">
                           {f.name.split(' ')[0]}
                         </span>
@@ -485,6 +490,7 @@ export default function MainApp({
                 <ChatListItem
                   key={c.id}
                   name={c.user.name}
+                  photo={c.user.photo}
                   online={c.user.online}
                   active={activeDm === c.user.id}
                   typing={!!typing[c.user.id]}
@@ -561,6 +567,7 @@ export default function MainApp({
           <>
             <ChatHeader
               name={dmProfile.name}
+              photo={dmProfile.photo}
               online={dmProfile.online}
               onBack={() => setView(null)}
               highlight={!!typing[dmProfile.id]}
@@ -648,6 +655,8 @@ export default function MainApp({
           />
         )}
 
+        {view?.kind === 'appearance' && <AppearanceView onBack={() => setView(null)} />}
+
         {view?.kind === 'contacts' && (
           <ContactsView
             socket={socket}
@@ -665,6 +674,7 @@ export default function MainApp({
           <ProfileView
             key={view.userId}
             socket={socket}
+            token={token}
             userId={view.userId}
             me={me}
             onBack={() => setView(null)}
