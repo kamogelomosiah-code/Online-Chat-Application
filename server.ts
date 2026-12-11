@@ -5,9 +5,9 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
-import { AuthStore, CODE_TTL_MS, MIN_PASSWORD_LENGTH, RESEND_AFTER_MS, User, parseContact } from "./server/auth";
+import { AuthStore, CODE_TTL_MS, MIN_PASSWORD_LENGTH, RESEND_AFTER_MS, User, checkHint, checkPin, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
-import { describeProviders, sendCode, emailProvider, sendMasterApiCode, checkMasterApiCode, sendPasswordResetEmail } from "./server/notify";
+import { describeProviders, sendCode, emailProvider, directEmailProvider, sendMasterApiCode, checkMasterApiCode, sendPasswordResetEmail } from "./server/notify";
 import { SocialStore, DirectChat, Attachment, Post as SocialPost } from "./server/social";
 import { makeFileStore, isFileId, isInlineType, attachmentKind } from "./server/files";
 
@@ -121,6 +121,10 @@ async function startServer() {
 
   const loginLimiter = makeLimiter(5, 60_000);
   const userLoginLimiter = makeLimiter(5, 60_000);
+  // Number passwords are short, so also cap wrong guesses per account.
+  const accountLoginLimiter = makeLimiter(10, 15 * 60_000);
+  const registerLimiter = makeLimiter(10, 60 * 60_000);
+  const hintLimiter = makeLimiter(10, 60 * 60_000);
   const messageLimiter = makeLimiter(20, 10_000);
   // Codes cost money (SMS) and can be abused, so limit them per device/IP.
   const codeIpLimiter = makeLimiter(10, 3_600_000);
@@ -466,12 +470,41 @@ async function startServer() {
       });
     });
 
+    // Sign up straight away: email + number password + hint. No email is sent.
+    socket.on("auth:register", (data: { email?: unknown; password?: unknown; hint?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const contact = parseContact(data?.email);
+      if (!contact || contact.channel !== "email") return ack({ ok: false, error: "Enter a valid email address, like you@example.com." });
+      const password = typeof data?.password === "string" ? data.password : "";
+      const pinError = checkPin(password);
+      if (pinError) return ack({ ok: false, error: pinError });
+      const hint = checkHint(data?.hint, password);
+      if ("error" in hint) return ack({ ok: false, error: hint.error });
+      if (!registerLimiter(ip)) return ack({ ok: false, error: "Too many new accounts from this device. Try again later." });
+      const result = auth.register(contact.value, password, hint.hint, ip);
+      if (!result) return ack({ ok: false, error: "An account with this email already exists. Sign in, or tap Forgot password to see your hint." });
+      console.log(`[signup] New account: ${contact.value}`);
+      ack({ ok: true, token: result.token, user: publicUser(result.user), needsName: true });
+    });
+
+    // Forgot password: show the hint the person saved when they signed up.
+    socket.on("auth:hint", (data: { email?: unknown }, ack?: Function) => {
+      if (typeof ack !== "function") return;
+      const contact = parseContact(data?.email);
+      if (!contact || contact.channel !== "email") return ack({ ok: false, error: "Enter a valid email address." });
+      if (!hintLimiter(ip)) return ack({ ok: false, error: "Too many hint requests. Try again later." });
+      const hint = auth.hintFor(contact.value);
+      ack({ ok: true, hint: hint || null, canEmailReset: !!directEmailProvider() && !!process.env.APP_URL });
+    });
+
     socket.on("auth:login", (data: { email?: unknown; password?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       if (!userLoginLimiter(ip)) return ack({ ok: false, error: "Too many sign-in attempts. Wait a minute and try again." });
       const contact = parseContact(data?.email);
       const password = typeof data?.password === "string" ? data.password : "";
       if (!contact || contact.channel !== "email" || !password) return ack({ ok: false, error: "Email or password is incorrect." });
+      if (!accountLoginLimiter(contact.value))
+        return ack({ ok: false, error: "Too many sign-in attempts for this account. Wait 15 minutes, or tap Forgot password to see your hint." });
       const result = auth.login(contact.value, password, ip);
       if (!result) return ack({ ok: false, error: "Email or password is incorrect." });
       ack({ ok: true, token: result.token, user: publicUser(result.user), needsName: !result.user.name });
@@ -511,12 +544,14 @@ async function startServer() {
       }
     });
 
-    socket.on("auth:reset-password", (data: { token?: unknown; password?: unknown }, ack?: Function) => {
+    socket.on("auth:reset-password", (data: { token?: unknown; password?: unknown; hint?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       const password = typeof data?.password === "string" ? data.password : "";
-      if (password.length < MIN_PASSWORD_LENGTH || password.length > 128)
-        return ack({ ok: false, error: `Use a password between ${MIN_PASSWORD_LENGTH} and 128 characters.` });
-      const userId = auth.resetPassword(data?.token, password);
+      const pinError = checkPin(password);
+      if (pinError) return ack({ ok: false, error: pinError });
+      const hint = checkHint(data?.hint, password);
+      if ("error" in hint) return ack({ ok: false, error: hint.error });
+      const userId = auth.resetPassword(data?.token, password, hint.hint);
       if (!userId) return ack({ ok: false, error: "This reset link has expired or was already used. Request a new one." });
       ack({ ok: true });
       io.in(`user:${userId}`).disconnectSockets(true);

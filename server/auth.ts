@@ -7,6 +7,8 @@ export interface User {
   email?: string;
   phone?: string;
   passwordHash?: string;
+  /** A reminder the person wrote for themselves, shown when they tap "Forgot password". */
+  passwordHint?: string;
   createdIp?: string;
   lastSignInIp?: string;
   /** Empty until the user picks a profile name during account setup. */
@@ -47,6 +49,27 @@ const MAX_SENDS_PER_HOUR = 5;
 const MAX_SESSIONS_PER_USER = 10;
 const PASSWORD_RESET_TTL_MS = 30 * 60_000;
 export const MIN_PASSWORD_LENGTH = 8;
+/** Passwords are numbers only, like a PIN. */
+export const MIN_PIN_LENGTH = 4;
+export const MAX_PIN_LENGTH = 12;
+export const MAX_HINT_LENGTH = 100;
+
+/** Returns an error message, or null when the number password is fine. */
+export function checkPin(password: string): string | null {
+  if (!/^\d+$/.test(password)) return "Your password can only have numbers (0-9).";
+  if (password.length < MIN_PIN_LENGTH || password.length > MAX_PIN_LENGTH)
+    return `Use ${MIN_PIN_LENGTH} to ${MAX_PIN_LENGTH} numbers for your password.`;
+  return null;
+}
+
+/** Returns the cleaned hint, or an error message. */
+export function checkHint(hint: unknown, password: string): { hint: string } | { error: string } {
+  const clean = typeof hint === "string" ? hint.replace(/\s+/g, " ").trim() : "";
+  if (clean.length < 2) return { error: "Add a hint to help you remember your password." };
+  if (clean.length > MAX_HINT_LENGTH) return { error: `Keep your hint under ${MAX_HINT_LENGTH} characters.` };
+  if (clean.replace(/\D/g, "").includes(password)) return { error: "Your hint can't contain your password." };
+  return { hint: clean };
+}
 
 const sha = (s: string) => crypto.createHash("sha256").update(s).digest("hex");
 
@@ -260,6 +283,32 @@ export class AuthStore {
     return { user, token };
   }
 
+  /** Creates an account straight away (no email code). Null if the email is taken. */
+  register(email: string, password: string, hint: string, ip: string) {
+    if (this.byContact.has(email)) return null;
+    const now = Date.now();
+    const user: User = {
+      id: crypto.randomBytes(12).toString("base64url"),
+      email,
+      name: "",
+      passwordHash: hashPassword(password),
+      passwordHint: hint,
+      createdAt: now,
+      lastSignInAt: now,
+      createdIp: ip,
+      lastSignInIp: ip,
+    };
+    this.data.users[user.id] = user;
+    this.byContact.set(email, user.id);
+    const token = this.createSession(user.id);
+    return { user, token };
+  }
+
+  /** The saved hint for this email, or undefined when there is none. */
+  hintFor(email: string) {
+    return this.findByContact(email)?.passwordHint;
+  }
+
   hasPassword(userId: string) {
     return !!this.data.users[userId]?.passwordHash;
   }
@@ -290,7 +339,7 @@ export class AuthStore {
     this.save();
   }
 
-  resetPassword(token: unknown, password: string): string | null {
+  resetPassword(token: unknown, password: string, hint?: string): string | null {
     if (typeof token !== "string" || !/^[a-f0-9]{64}$/.test(token)) return null;
     const resetTokens = this.data.resetTokens || {};
     const hash = sha(token);
@@ -303,6 +352,7 @@ export class AuthStore {
     const user = this.data.users[reset.userId];
     if (!user) return null;
     user.passwordHash = hashPassword(password);
+    if (hint) user.passwordHint = hint;
     for (const [sessionHash, session] of Object.entries(this.data.sessions)) {
       if (session.userId === user.id) delete this.data.sessions[sessionHash];
     }

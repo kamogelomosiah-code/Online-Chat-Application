@@ -1,7 +1,7 @@
 import { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Camera, KeyRound, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowLeft, Camera, KeyRound, Lightbulb, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
 import { request } from './lib/socket';
 import { shrinkImage, uploadFile } from './lib/upload';
 import { Ack, UserProfile } from './types';
@@ -31,8 +31,8 @@ const primaryButton =
 const secondaryLink = 'text-accent font-medium hover:underline cursor-pointer disabled:opacity-50';
 
 /**
- * New accounts verify their email, set a password, then choose a profile name.
- * Returning users sign in with their email and password.
+ * New accounts sign up straight away with an email, a number password and a hint,
+ * then choose a profile name. Forgot password shows the hint.
  */
 export function SignUp({
   socket,
@@ -60,6 +60,8 @@ export function SignUp({
   const [token, setToken] = useState<string | null>(pendingToken || null);
   const [resetToken] = useState<string | null>(resetFromUrl);
   const [now, setNow] = useState(Date.now());
+  const [hint, setHint] = useState('');
+  const [shownHint, setShownHint] = useState<{ hint: string | null; canEmailReset: boolean } | null>(null);
 
   useEffect(() => {
     if (step !== 'code') return;
@@ -128,6 +130,66 @@ export function SignUp({
     } catch (err) {
       setError((err as Error).message);
       return false;
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const checkPinFields = () => {
+    if (!/^\d+$/.test(password)) return 'Your password can only have numbers (0-9).';
+    if (password.length < 4 || password.length > 12) return 'Use 4 to 12 numbers for your password.';
+    if (password !== confirmPassword) return 'Those passwords do not match.';
+    if (hint.trim().length < 2) return 'Add a hint to help you remember your password.';
+    if (hint.replace(/\D/g, '').includes(password)) return "Your hint can't contain your password.";
+    return null;
+  };
+
+  const register = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    const problem = checkPinFields();
+    if (problem) return setError(problem);
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await request<Ack & { token: string; user: UserProfile; needsName: boolean }>(socket, 'auth:register', {
+        email: email.trim(),
+        password,
+        hint: hint.trim(),
+      });
+      if (!res.ok) {
+        setError(res.error || 'Could not create your account.');
+        return;
+      }
+      setToken(res.token);
+      setPassword('');
+      setConfirmPassword('');
+      setHint('');
+      onSignedIn(res.token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const showHint = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    setShownHint(null);
+    try {
+      const res = await request<Ack & { hint: string | null; canEmailReset: boolean }>(socket, 'auth:hint', { email: email.trim() });
+      if (!res.ok) {
+        setError(res.error || 'Could not look up your hint.');
+        return;
+      }
+      setShownHint({ hint: res.hint, canEmailReset: res.canEmailReset });
+    } catch (err) {
+      setError((err as Error).message);
     } finally {
       setBusy(false);
     }
@@ -207,18 +269,12 @@ export function SignUp({
   const resetPassword = async (e: FormEvent) => {
     e.preventDefault();
     if (!socket || !resetToken) return;
-    if (password.length < 8 || password.length > 128) {
-      setError('Use a password between 8 and 128 characters.');
-      return;
-    }
-    if (password !== confirmPassword) {
-      setError('Those passwords do not match.');
-      return;
-    }
+    const problem = checkPinFields();
+    if (problem) return setError(problem);
     setBusy(true);
     setError(null);
     try {
-      const res = await request<Ack>(socket, 'auth:reset-password', { token: resetToken, password });
+      const res = await request<Ack>(socket, 'auth:reset-password', { token: resetToken, password, hint: hint.trim() });
       if (!res.ok) {
         setError(res.error || 'This reset link is no longer valid.');
         return;
@@ -226,6 +282,7 @@ export function SignUp({
       window.history.replaceState({}, '', window.location.pathname);
       setPassword('');
       setConfirmPassword('');
+      setHint('');
       setNotice('Your password has been reset. Sign in with your new password.');
       setStep('login');
     } catch (err) {
@@ -253,6 +310,7 @@ export function SignUp({
   const changeStep = (next: Step) => {
     setError(null);
     setNotice(null);
+    setShownHint(null);
     setStep(next);
   };
 
@@ -270,12 +328,12 @@ export function SignUp({
             <>
               <StepIcon><LockKeyhole size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Sign in with your email and password.</p>
+              <p className="text-zinc-500 mb-6 leading-relaxed">Sign in with your email and number password.</p>
               <form onSubmit={login} className="space-y-3">
                 <EmailField email={email} setEmail={setEmail} />
                 <label className="block">
                   <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
-                  <input className={field} type="password" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} />
+                  <input className={field} type="password" inputMode="numeric" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your number password" />
                 </label>
                 {notice && <p className="text-sm text-emerald-600">{notice}</p>}
                 {error && <p className="text-sm text-rose-500">{error}</p>}
@@ -298,12 +356,14 @@ export function SignUp({
               </button>
               <StepIcon><MessageCircle size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Create your account</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">We'll email you a 6-digit code to verify your address, then you'll set a password.</p>
-              <form onSubmit={sendCode} className="space-y-3">
+              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your email, choose a password made of numbers, and add a hint in case you forget it.</p>
+              <form onSubmit={register} className="space-y-3">
                 <EmailField email={email} setEmail={setEmail} />
+                <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} autoFocus={false} />
+                <HintField hint={hint} setHint={setHint} />
                 {error && <p className="text-sm text-rose-500">{error}</p>}
-                <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
-                  {!connected ? 'Connecting…' : busy ? 'Sending…' : 'Send verification code'}
+                <button type="submit" disabled={!email.trim() || !password || !confirmPassword || !hint.trim() || busy || !connected} className={primaryButton}>
+                  {!connected ? 'Connecting…' : busy ? 'Creating account…' : 'Create account'}
                 </button>
               </form>
               <OwnerLink />
@@ -353,17 +413,39 @@ export function SignUp({
               <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
                 <ArrowLeft size={16} /> Back to sign in
               </button>
-              <StepIcon><Mail size={28} /></StepIcon>
+              <StepIcon><Lightbulb size={28} /></StepIcon>
               <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Forgot your password?</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your account email and we'll send a password reset link.</p>
-              <form onSubmit={requestReset} className="space-y-3">
-                <EmailField email={email} setEmail={setEmail} />
-                {notice && <p className="text-sm text-emerald-600">{notice}</p>}
+              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your account email to see the hint you saved when you signed up.</p>
+              <form onSubmit={showHint} className="space-y-3">
+                <EmailField email={email} setEmail={(value) => { setEmail(value); setShownHint(null); }} />
                 {error && <p className="text-sm text-rose-500">{error}</p>}
                 <button type="submit" disabled={!email.trim() || busy || !connected} className={primaryButton}>
-                  {busy ? 'Sending…' : 'Send reset link'}
+                  {busy ? 'Looking…' : 'Show my hint'}
                 </button>
               </form>
+              {shownHint && (
+                <div className="mt-5 rounded-2xl border border-amber-200 dark:border-amber-900/60 bg-amber-50 dark:bg-amber-950/30 px-4 py-3">
+                  {shownHint.hint ? (
+                    <>
+                      <span className="text-xs font-medium uppercase tracking-wide text-amber-700 dark:text-amber-400">Your hint</span>
+                      <p className="text-[15px] mt-1 break-words">{shownHint.hint}</p>
+                    </>
+                  ) : (
+                    <p className="text-sm text-zinc-600 dark:text-zinc-300">There is no hint saved for this email.</p>
+                  )}
+                  <button type="button" className={`${secondaryLink} text-sm mt-3`} onClick={() => changeStep('login')}>
+                    Back to sign in
+                  </button>
+                </div>
+              )}
+              {shownHint?.canEmailReset && (
+                <form onSubmit={requestReset} className="mt-4 text-sm text-center">
+                  <button type="submit" disabled={busy} className={secondaryLink}>
+                    <Mail size={14} className="inline mr-1 -mt-0.5" />Still stuck? Email me a reset link
+                  </button>
+                  {notice && <p className="text-sm text-emerald-600 mt-2">{notice}</p>}
+                </form>
+              )}
             </>
           )}
 
@@ -375,8 +457,9 @@ export function SignUp({
               {resetToken ? (
                 <form onSubmit={resetPassword} className="space-y-3">
                   <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
+                  <HintField hint={hint} setHint={setHint} />
                   {error && <p className="text-sm text-rose-500">{error}</p>}
-                  <button type="submit" disabled={!password || !confirmPassword || busy || !connected} className={primaryButton}>
+                  <button type="submit" disabled={!password || !confirmPassword || !hint.trim() || busy || !connected} className={primaryButton}>
                     {busy ? 'Updating…' : 'Reset password'}
                   </button>
                 </form>
@@ -420,24 +503,58 @@ function PasswordFields({
   setPassword,
   confirmPassword,
   setConfirmPassword,
+  autoFocus = true,
 }: {
   password: string;
   setPassword: (value: string) => void;
   confirmPassword: string;
   setConfirmPassword: (value: string) => void;
+  autoFocus?: boolean;
 }) {
+  const digitsOnly = (value: string) => value.replace(/\D/g, '').slice(0, 12);
   return (
     <>
       <label className="block">
-        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
-        <input className={field} type="password" autoComplete="new-password" value={password} onChange={(e) => setPassword(e.target.value)} minLength={8} maxLength={128} autoFocus />
-        <span className="text-xs text-zinc-400 mt-1 block">At least 8 characters.</span>
+        <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password (numbers only)</span>
+        <input
+          className={field}
+          type="password"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          autoComplete="new-password"
+          value={password}
+          onChange={(e) => setPassword(digitsOnly(e.target.value))}
+          placeholder="e.g. 4 to 12 numbers"
+          minLength={4}
+          maxLength={12}
+          autoFocus={autoFocus}
+        />
+        <span className="text-xs text-zinc-400 mt-1 block">4 to 12 numbers (0-9).</span>
       </label>
       <label className="block">
         <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Confirm password</span>
-        <input className={field} type="password" autoComplete="new-password" value={confirmPassword} onChange={(e) => setConfirmPassword(e.target.value)} maxLength={128} />
+        <input
+          className={field}
+          type="password"
+          inputMode="numeric"
+          pattern="[0-9]*"
+          autoComplete="new-password"
+          value={confirmPassword}
+          onChange={(e) => setConfirmPassword(digitsOnly(e.target.value))}
+          maxLength={12}
+        />
       </label>
     </>
+  );
+}
+
+function HintField({ hint, setHint }: { hint: string; setHint: (value: string) => void }) {
+  return (
+    <label className="block">
+      <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password hint</span>
+      <input className={field} value={hint} onChange={(e) => setHint(e.target.value)} placeholder="e.g. My mom's birthday" maxLength={100} />
+      <span className="text-xs text-zinc-400 mt-1 block">Shown when you tap Forgot password. Don't type your password here.</span>
+    </label>
   );
 }
 

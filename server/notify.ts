@@ -42,7 +42,7 @@ export function emailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | "mast
   return null;
 }
 
-function directEmailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | null {
+export function directEmailProvider(): "emailjs" | "resend" | "brevo" | "smtp" | null {
   if (emailJsReady()) return "emailjs";
   if (env("RESEND_API_KEY")) return "resend";
   if (env("BREVO_API_KEY") && env("EMAIL_FROM")) return "brevo";
