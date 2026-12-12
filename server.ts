@@ -5,6 +5,7 @@ import { Server, Socket } from "socket.io";
 import path from "path";
 import crypto from "crypto";
 import { ChatStore, Conversation } from "./server/store";
+import { registerPasskeyHandlers } from "./server/passkeys";
 import { AuthStore, CODE_TTL_MS, MIN_PASSWORD_LENGTH, RESEND_AFTER_MS, User, checkHint, checkPin, parseContact } from "./server/auth";
 import { makePersister } from "./server/persist";
 import { describeProviders, sendCode, emailProvider, directEmailProvider, sendMasterApiCode, checkMasterApiCode, sendPasswordResetEmail } from "./server/notify";
@@ -116,6 +117,9 @@ async function startServer() {
   const httpServer = createServer(app);
   const io = new Server(httpServer, {
     cors: { origin: "*" },
+    // Notice dropped connections (phone locked, lost signal) within ~20s, so "online" stays true.
+    pingInterval: 10_000,
+    pingTimeout: 10_000,
     maxHttpBufferSize: 6e6,
   });
 
@@ -125,6 +129,7 @@ async function startServer() {
   const accountLoginLimiter = makeLimiter(10, 15 * 60_000);
   const registerLimiter = makeLimiter(10, 60 * 60_000);
   const hintLimiter = makeLimiter(10, 60 * 60_000);
+  const passkeyLimiter = makeLimiter(30, 10 * 60_000);
   const messageLimiter = makeLimiter(20, 10_000);
   // Codes cost money (SMS) and can be abused, so limit them per device/IP.
   const codeIpLimiter = makeLimiter(10, 3_600_000);
@@ -198,9 +203,22 @@ async function startServer() {
 
   // ---------------- People, presence, chats ----------------
 
-  // userId -> number of open sockets
-  const userSockets = new Map<string, number>();
-  const isOnline = (id: string) => (userSockets.get(id) || 0) > 0;
+  // userId -> ids of sockets where the app is open and in front. Someone is
+  // "online" while at least one of their tabs or phones is actively showing the app.
+  const activeSockets = new Map<string, Set<string>>();
+  const isOnline = (id: string) => (activeSockets.get(id)?.size || 0) > 0;
+  /** Marks one socket active or not; tells everyone when the person goes online or offline. */
+  function setActive(userId: string, socketId: string, active: boolean) {
+    const was = isOnline(userId);
+    const set = activeSockets.get(userId) || new Set<string>();
+    if (active) set.add(socketId);
+    else set.delete(socketId);
+    if (set.size) activeSockets.set(userId, set);
+    else activeSockets.delete(userId);
+    const now = isOnline(userId);
+    if (was && !now) auth.touchLastSeen(userId);
+    if (was !== now) broadcastPresence(userId);
+  }
 
   function profileFor(user: User, viewerId: string) {
     const counts = social.counts(user.id);
@@ -497,6 +515,16 @@ async function startServer() {
       ack({ ok: true, hint: hint || null, canEmailReset: !!directEmailProvider() && !!process.env.APP_URL });
     });
 
+    registerPasskeyHandlers(socket, {
+      auth,
+      ip,
+      appName: () => process.env.APP_NAME || "Chat",
+      limit: passkeyLimiter,
+      publicUser,
+      passkeyList: (user) =>
+        (user.passkeys || []).map((k) => ({ id: k.id, label: k.label || "Passkey", createdAt: k.createdAt, lastUsedAt: k.lastUsedAt })),
+    });
+
     socket.on("auth:login", (data: { email?: unknown; password?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       if (!userLoginLimiter(ip)) return ack({ ok: false, error: "Too many sign-in attempts. Wait a minute and try again." });
@@ -603,6 +631,11 @@ async function startServer() {
 
     // ---------------- The app for signed-up users ----------------
 
+    // The app went to the background (or came back): only an app in front counts as online.
+    socket.on("presence:active", (data: { active?: unknown }) => {
+      if (meId) setActive(meId, socket.id, !!data?.active);
+    });
+
     socket.on("user:hello", (data: { token?: unknown }, ack?: Function) => {
       if (typeof ack !== "function") return;
       const user = auth.userForToken(data?.token);
@@ -612,10 +645,8 @@ async function startServer() {
       if (meId !== user.id) {
         meId = user.id;
         socket.join(`user:${user.id}`);
-        const wasOnline = isOnline(user.id);
-        userSockets.set(user.id, (userSockets.get(user.id) || 0) + 1);
-        if (!wasOnline) broadcastPresence(user.id);
       }
+      setActive(user.id, socket.id, (data as { active?: unknown })?.active !== false);
       ack({
         ok: true,
         me: { ...profileFor(user, user.id), email: user.email, phone: user.phone },
@@ -718,10 +749,11 @@ async function startServer() {
       reply({ ok: true, message: msg, chat: chatSummary(chat, user.id) });
     });
 
-    socket.on("dm:typing", (data: { userId?: unknown; isTyping?: unknown }) => {
+    socket.on("dm:typing", (data: { userId?: unknown; isTyping?: unknown; kind?: unknown }) => {
       const user = me();
       if (!user || typeof data?.userId !== "string") return;
-      io.to(`user:${data.userId}`).emit("dm:typing", { userId: user.id, isTyping: !!data.isTyping });
+      const kind = data.kind === "recording" ? "recording" : "typing";
+      io.to(`user:${data.userId}`).emit("dm:typing", { userId: user.id, isTyping: !!data.isTyping, kind });
     });
 
     socket.on("feed:get", (data: { mode?: unknown; topic?: unknown }, ack?: Function) => {
@@ -855,14 +887,7 @@ async function startServer() {
     });
 
     socket.on("disconnect", () => {
-      if (meId) {
-        const left = (userSockets.get(meId) || 1) - 1;
-        if (left <= 0) {
-          userSockets.delete(meId);
-          auth.touchLastSeen(meId);
-          broadcastPresence(meId);
-        } else userSockets.set(meId, left);
-      }
+      if (meId) setActive(meId, socket.id, false);
       if (role === "visitor" && visitorId) {
         const left = (visitorSockets.get(visitorId) || 1) - 1;
         if (left <= 0) {

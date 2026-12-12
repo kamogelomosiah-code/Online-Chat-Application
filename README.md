@@ -6,7 +6,8 @@ A real-time messenger: people sign up with their email (verified by a one-time c
 
 - **Chats**: find anyone on the platform in the **People** tab (by name, full phone number or email) and message them. Typing, online / last seen, and read ticks work like you'd expect. Share photos, videos, voice notes and any document (up to 16 MB, set with `MAX_FILE_MB`).
 - **Follow and Updates**: follow people from their profile or from People. The **Updates** tab shows status posts (text plus a photo or video) from you and everyone you follow. Profiles show followers, following and posts.
-- **Users** open the site (`/`) and sign up straight away with their email address (one account per email), a password made of numbers only (4 to 12 digits) and a password hint. No email is sent. Then they choose a profile name. Returning users sign in with email and their number password. **Forgot password** shows the hint they saved; if an email provider and `APP_URL` are set, they can also ask for a single-use reset link (30 minutes). Wrong passwords are limited to 5 a minute per device and 10 per 15 minutes per account. Account records include the email and signup/most recent sign-in IP; passwords are saved as scrypt hashes.
+- **Users** open the site (`/`) and sign up with their email address (one account per email) and a **passkey**: their phone's or computer's fingerprint, face or screen lock. No email is sent and there is nothing to remember. Returning users tap **Continue with passkey**. People who prefer can use a number password (4 to 12 digits) with a hint instead; **Forgot password** shows the hint, and if an email provider and `APP_URL` are set they can also get a single-use reset link (30 minutes). Signed-in people can add a passkey for another device, or remove one, under ⋮ → Passkeys and sign-in. Wrong passwords are limited to 5 a minute per device and 10 per 15 minutes per account.
+- **Online and activity** update live: someone is *online* while the app is open in front on one of their devices. After 15 seconds in the background (another tab, phone locked) or when they close it, others see *last seen*. Chats show *typing…* and *recording audio…* as it happens, and the Chats tab lists who is **Active now**.
 - **You** open `/admin` (there's also an "Owner sign in" link on the chat page). The first time, you create your password right there. After that you sign in with it, and answer everyone from one inbox. You see who is online, who is typing, unread counts, and you get a sound and a desktop notification when a new message arrives.
 - Visitors see whether you are online, when you are typing, and when you have seen their message. If you are away, their messages wait in your inbox until you sign in.
 - Text, photos and voice notes work both ways. Light and dark mode on both sides.
@@ -22,6 +23,10 @@ Set `MASTERAPI_URL` (for example `https://masterapi-main-h89a.onrender.com`) and
 - The key stays on this server; the browser never sees it.
 
 In the MasterAPI console the app needs the **Settings & counters**, **Files** and **One-time codes** services turned on (new apps have them on).
+
+### Passkeys
+
+Passkeys work on the public https address of the app (and on `localhost` while developing); browsers don't allow them on plain http. They are tied to the domain people sign up on, so keep the same domain. If the app is reached through more than one address, list the extra ones in `PASSKEY_ORIGINS` (comma-separated, like `https://chat.example.com`).
 
 ### Profiles and appearance
 

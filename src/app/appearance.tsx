@@ -15,9 +15,9 @@ export function AppearanceView({ onBack }: { onBack: () => void }) {
     { id: 'large', label: 'Large' },
   ];
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-900">
-      <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
-        <button onClick={onBack} className="p-2 -ml-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer" aria-label="Back">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface">
+      <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-surface-1">
+        <button onClick={onBack} className="state-layer p-2.5 -ml-1 rounded-full cursor-pointer" aria-label="Back">
           <ArrowLeft size={20} />
         </button>
         <h2 className="font-medium">Appearance</h2>

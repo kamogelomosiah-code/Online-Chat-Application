@@ -25,13 +25,20 @@ export function MessageList({ messages, me, intro, typing, otherReadAt = 0 }: Me
   }, [messages.length, typing]);
 
   return (
-    <div className="chat-wallpaper flex-1 overflow-y-auto px-3 sm:px-[6%] py-3">
+    <div className="chat-wallpaper flex-1 overflow-y-auto px-3 sm:px-[6%] py-3 rounded-t-[24px] md:rounded-none">
       {intro}
       {messages.map((msg, i) => {
         const prev = messages[i - 1];
         const mine = msg.from === me;
         const newDay = !prev || new Date(prev.timestamp).toDateString() !== new Date(msg.timestamp).toDateString();
+        const next = messages[i + 1];
         const firstOfGroup = !prev || newDay || prev.from !== msg.from;
+        const lastOfGroup = !next || next.from !== msg.from || new Date(next.timestamp).toDateString() !== new Date(msg.timestamp).toDateString();
+        // Material-style grouping: corners on the sender's side tighten where bubbles meet,
+        // and the last bubble of a group keeps a small corner pointing at the sender.
+        const shape = mine
+          ? `rounded-[20px] ${firstOfGroup ? '' : 'rounded-tr-md'} ${lastOfGroup ? 'rounded-br-[6px]' : 'rounded-br-md'}`
+          : `rounded-[20px] ${firstOfGroup ? '' : 'rounded-tl-md'} ${lastOfGroup ? 'rounded-bl-[6px]' : 'rounded-bl-md'}`;
         const a = msg.attachment;
         const image = msg.image || (a?.kind === 'image' ? fileUrl(a.url) : undefined);
         const audio = msg.audio || (a?.kind === 'audio' ? fileUrl(a.url) : undefined);
@@ -41,49 +48,50 @@ export function MessageList({ messages, me, intro, typing, otherReadAt = 0 }: Me
           <Fragment key={msg.id}>
             {newDay && (
               <div className="flex justify-center py-2 sticky top-0 z-10">
-                <span className="text-[12px] text-zinc-600 dark:text-zinc-300 bg-white/90 dark:bg-zinc-800/90 shadow-sm px-3 py-1 rounded-lg backdrop-blur">
+                <span className="text-[12px] font-medium text-soft bg-surface-2/90 px-3 py-1 rounded-full backdrop-blur">
                   {formatDay(msg.timestamp)}
                 </span>
               </div>
             )}
             <motion.div
-              initial={{ opacity: 0, y: 4 }}
-              animate={{ opacity: 1, y: 0 }}
-              transition={{ duration: 0.12 }}
-              className={`flex ${mine ? 'justify-end' : 'justify-start'} ${firstOfGroup ? 'mt-2.5' : 'mt-0.5'}`}
+              initial={{ opacity: 0, y: 8, scale: 0.98 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              transition={{ duration: 0.22, ease: [0.2, 0, 0, 1] }}
+              style={{ transformOrigin: mine ? 'bottom right' : 'bottom left' }}
+              className={`flex ${mine ? 'justify-end' : 'justify-start'} ${firstOfGroup ? 'mt-3' : 'mt-[3px]'}`}
             >
               <div
-                className={`bubble relative max-w-[85%] sm:max-w-[65%] rounded-lg shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] ${
-                  mine ? 'bubble-out bg-bubble-out text-zinc-900 dark:text-zinc-50' : 'bubble-in bg-white dark:bg-zinc-800 text-zinc-900 dark:text-zinc-100'
-                } ${firstOfGroup ? (mine ? 'rounded-tr-none has-tail' : 'rounded-tl-none has-tail') : ''} ${mediaOnly ? 'p-1' : 'px-2.5 pt-1.5 pb-1'}`}
+                className={`relative max-w-[85%] sm:max-w-[68%] ${shape} ${
+                  mine ? 'bg-bubble-out text-white' : 'bg-bubble-in text-zinc-900 dark:text-zinc-100'
+                } ${mediaOnly ? 'p-1' : 'px-3.5 pt-2 pb-1.5'}`}
               >
                 {image && (
                   <a href={image} target="_blank" rel="noreferrer" className="block">
-                    <img src={image} alt={a?.name || 'Shared photo'} className="rounded-md max-h-72 max-w-full object-cover" />
+                    <img src={image} alt={a?.name || 'Shared photo'} className="rounded-2xl max-h-72 max-w-full object-cover" />
                   </a>
                 )}
-                {video && <video src={video} controls playsInline className="rounded-md max-h-72 max-w-full" />}
+                {video && <video src={video} controls playsInline className="rounded-2xl max-h-72 max-w-full" />}
                 {audio && <audio src={audio} controls className="my-1 h-10 w-60 max-w-full" />}
                 {a?.kind === 'file' && (
                   <a
                     href={fileUrl(a.url)}
                     download={a.name}
-                    className="flex items-center gap-3 my-1 p-2.5 pr-3 rounded-md bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 min-w-[220px] max-w-full"
+                    className="flex items-center gap-3 my-1 p-2.5 pr-3 rounded-2xl bg-black/5 dark:bg-white/5 hover:bg-black/10 dark:hover:bg-white/10 min-w-[220px] max-w-full"
                   >
-                    <span className="w-10 h-10 shrink-0 rounded-lg bg-accent/15 text-accent flex items-center justify-center">
+                    <span className={`w-10 h-10 shrink-0 rounded-xl flex items-center justify-center ${mine ? 'bg-white/20 text-white' : 'bg-accent/15 text-accent'}`}>
                       <FileText size={20} />
                     </span>
                     <span className="min-w-0 flex-1">
                       <span className="block truncate text-[14px] font-medium">{a.name}</span>
-                      <span className="block text-[11px] text-zinc-500">
+                      <span className={`block text-[11px] ${mine ? 'text-white/75' : 'text-soft'}`}>
                         {formatBytes(a.size)} · {(a.name.split('.').pop() || 'file').toUpperCase()}
                       </span>
                     </span>
-                    <Download size={18} className="shrink-0 text-zinc-500" />
+                    <Download size={18} className={`shrink-0 ${mine ? 'text-white/80' : 'text-soft'}`} />
                   </a>
                 )}
                 {msg.text && (
-                  <p className="whitespace-pre-wrap break-words text-[14.5px] leading-[1.4]">
+                  <p className="whitespace-pre-wrap break-words text-[15px] leading-[1.45]">
                     {msg.text}
                     {/* Spacer so the time never overlaps the last line of text. */}
                     <span className={`inline-block ${mine ? "w-[84px]" : "w-[64px]"}`} aria-hidden />
@@ -92,14 +100,14 @@ export function MessageList({ messages, me, intro, typing, otherReadAt = 0 }: Me
                 <span
                   className={`flex items-center gap-1 text-[11px] leading-none ${
                     mediaOnly
-                      ? 'absolute bottom-2 right-2.5 text-white drop-shadow'
+                      ? 'absolute bottom-2 right-2.5 text-white drop-shadow bg-black/30 rounded-full px-1.5 py-0.5'
                       : msg.text
-                        ? 'absolute bottom-1.5 right-2 text-zinc-500 dark:text-zinc-400'
-                        : 'justify-end text-zinc-500 dark:text-zinc-400 pt-0.5'
+                        ? `absolute bottom-1.5 right-3 ${mine ? 'text-white/75' : 'text-soft'}`
+                        : `justify-end pt-0.5 ${mine ? 'text-white/75' : 'text-soft'}`
                   }`}
                 >
                   {formatTime(msg.timestamp)}
-                  {mine && <Ticks read={otherReadAt >= msg.timestamp} />}
+                  {mine && <Ticks read={otherReadAt >= msg.timestamp} onAccent />}
                 </span>
               </div>
             </motion.div>
@@ -107,13 +115,13 @@ export function MessageList({ messages, me, intro, typing, otherReadAt = 0 }: Me
         );
       })}
       {typing && (
-        <div className="flex justify-start mt-2.5">
-          <div className="bubble bubble-in has-tail rounded-lg rounded-tl-none bg-white dark:bg-zinc-800 shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] px-3.5 py-3 flex gap-1">
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:-0.3s]" />
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-bounce [animation-delay:-0.15s]" />
-            <span className="w-1.5 h-1.5 rounded-full bg-zinc-400 animate-bounce" />
+        <motion.div initial={{ opacity: 0, y: 6 }} animate={{ opacity: 1, y: 0 }} className="flex justify-start mt-3">
+          <div className="rounded-[20px] rounded-bl-md bg-bubble-in px-4 py-3.5 flex gap-1 text-soft typing-dots" aria-label="typing">
+            <span className="!w-2 !h-2" />
+            <span className="!w-2 !h-2" />
+            <span className="!w-2 !h-2" />
           </div>
-        </div>
+        </motion.div>
       )}
       <div ref={endRef} className="h-1" />
     </div>

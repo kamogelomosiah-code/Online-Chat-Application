@@ -9,6 +9,8 @@ export interface User {
   passwordHash?: string;
   /** A reminder the person wrote for themselves, shown when they tap "Forgot password". */
   passwordHint?: string;
+  /** Passkeys (WebAuthn) this person can sign in with, one per device or password manager. */
+  passkeys?: StoredPasskey[];
   createdIp?: string;
   lastSignInIp?: string;
   /** Empty until the user picks a profile name during account setup. */
@@ -22,6 +24,19 @@ export interface User {
   createdAt: number;
   lastSignInAt: number;
   lastSeenAt?: number;
+}
+
+export interface StoredPasskey {
+  /** Credential id, base64url. */
+  id: string;
+  /** COSE public key, base64url. */
+  publicKey: string;
+  counter: number;
+  transports?: string[];
+  /** e.g. "iPhone" or "Chrome on Windows", from the device that made it. */
+  label?: string;
+  createdAt: number;
+  lastUsedAt?: number;
 }
 
 interface AuthShape {
@@ -128,6 +143,8 @@ export function parseContact(input: unknown): Contact | null {
 export class AuthStore {
   private data: AuthShape = { users: {}, sessions: {}, resetTokens: {} };
   private byContact = new Map<string, string>();
+  /** passkey credential id -> user id */
+  private byPasskey = new Map<string, string>();
   private pending = new Map<string, PendingCode>();
   private saving: Promise<void> | null = null;
   private dirty = false;
@@ -142,6 +159,7 @@ export class AuthStore {
     for (const u of Object.values(this.data.users)) {
       if (u.email) this.byContact.set(u.email, u.id);
       if (u.phone) this.byContact.set(u.phone, u.id);
+      for (const k of u.passkeys || []) this.byPasskey.set(k.id, u.id);
     }
     return this;
   }
@@ -300,6 +318,68 @@ export class AuthStore {
     };
     this.data.users[user.id] = user;
     this.byContact.set(email, user.id);
+    const token = this.createSession(user.id);
+    return { user, token };
+  }
+
+  /** Creates an account whose only way in is the passkey just made. Null if the email is taken. */
+  registerWithPasskey(email: string, passkey: StoredPasskey, ip: string) {
+    if (this.byContact.has(email) || this.byPasskey.has(passkey.id)) return null;
+    const now = Date.now();
+    const user: User = {
+      id: crypto.randomBytes(12).toString("base64url"),
+      email,
+      name: "",
+      passkeys: [passkey],
+      createdAt: now,
+      lastSignInAt: now,
+      createdIp: ip,
+      lastSignInIp: ip,
+    };
+    this.data.users[user.id] = user;
+    this.byContact.set(email, user.id);
+    this.byPasskey.set(passkey.id, user.id);
+    const token = this.createSession(user.id);
+    return { user, token };
+  }
+
+  /** Adds another passkey to an account (for example a second phone). */
+  addPasskey(userId: string, passkey: StoredPasskey) {
+    const user = this.data.users[userId];
+    if (!user || this.byPasskey.has(passkey.id)) return null;
+    user.passkeys = [...(user.passkeys || []), passkey].slice(-20);
+    this.byPasskey.set(passkey.id, user.id);
+    this.save();
+    return user;
+  }
+
+  removePasskey(userId: string, passkeyId: string) {
+    const user = this.data.users[userId];
+    if (!user?.passkeys?.some((k) => k.id === passkeyId)) return null;
+    // Never lock someone out: keep at least one way to sign in.
+    if (user.passkeys.length === 1 && !user.passwordHash) return null;
+    user.passkeys = user.passkeys.filter((k) => k.id !== passkeyId);
+    this.byPasskey.delete(passkeyId);
+    this.save();
+    return user;
+  }
+
+  findByPasskey(credentialId: string) {
+    const userId = this.byPasskey.get(credentialId);
+    const user = userId ? this.data.users[userId] : undefined;
+    const passkey = user?.passkeys?.find((k) => k.id === credentialId);
+    return user && passkey ? { user, passkey } : null;
+  }
+
+  /** A passkey sign-in was verified: record it and start a session. */
+  signInWithPasskey(userId: string, credentialId: string, counter: number, ip: string) {
+    const user = this.data.users[userId];
+    const passkey = user?.passkeys?.find((k) => k.id === credentialId);
+    if (!user || !passkey) return null;
+    passkey.counter = counter;
+    passkey.lastUsedAt = Date.now();
+    user.lastSignInAt = Date.now();
+    user.lastSignInIp = ip;
     const token = this.createSession(user.id);
     return { user, token };
   }

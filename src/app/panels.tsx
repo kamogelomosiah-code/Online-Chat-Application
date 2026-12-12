@@ -52,13 +52,13 @@ export function FeedPanel({
 
   const chip = (active: boolean) =>
     `shrink-0 rounded-full px-3.5 py-1.5 text-sm font-medium transition cursor-pointer whitespace-nowrap ${
-      active ? 'bg-accent text-white' : 'bg-zinc-100 dark:bg-zinc-800 text-zinc-600 dark:text-zinc-300 hover:bg-zinc-200 dark:hover:bg-zinc-700'
+      active ? 'bg-accent text-white' : 'bg-surface-3 text-zinc-700 dark:text-zinc-300 hover:brightness-95 dark:hover:brightness-125'
     }`;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-zinc-50 dark:bg-zinc-950/40">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface-1">
       {/* Feeds: Following, All, and every topic */}
-      <div className="bg-white dark:bg-zinc-900 border-b border-zinc-100 dark:border-zinc-800">
+      <div>
         <div className="flex gap-2 overflow-x-auto px-3 py-2.5 [scrollbar-width:none]" role="tablist" aria-label="Feeds">
           <button className={chip(feed.mode === 'following')} onClick={() => onFeedChange({ mode: 'following' })}>
             Following
@@ -123,10 +123,10 @@ export function FeedPanel({
         ) : (
           <button
             onClick={() => setWriting(true)}
-            className="w-full flex items-center gap-3 bg-white dark:bg-zinc-900 px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 text-left cursor-pointer"
+            className="state-layer w-[calc(100%-24px)] mx-3 mb-2 flex items-center gap-3 bg-surface rounded-[24px] px-3 py-2.5 text-left cursor-pointer"
           >
             <Avatar name={me.name} photo={me.photo} size="md" />
-            <span className="flex-1 rounded-full bg-zinc-100 dark:bg-zinc-800 px-4 py-2.5 text-zinc-400 text-[15px]">
+            <span className="flex-1 rounded-full bg-surface-3 px-4 py-2.5 text-zinc-400 text-[15px]">
               Share what's happening{current ? ` in ${current.name}` : ''}…
             </span>
             <ImageIcon size={20} className="text-accent" />
@@ -256,7 +256,7 @@ function PostComposer({
   };
 
   return (
-    <form onSubmit={submit} className="bg-white dark:bg-zinc-900 px-4 py-3 border-b border-zinc-100 dark:border-zinc-800 space-y-2.5">
+    <form onSubmit={submit} className="bg-surface px-4 py-3 border-b border-black/5 dark:border-white/5 space-y-2.5">
       <div className="flex items-center gap-3">
         <Avatar name={me.name} photo={me.photo} size="md" />
         <span className="font-medium flex-1">New post</span>
@@ -308,7 +308,7 @@ function PostComposer({
         <select
           value={topic}
           onChange={(e) => setTopic(e.target.value)}
-          className="text-sm rounded-full border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-3 py-1.5 outline-none cursor-pointer"
+          className="text-sm rounded-full border-2 border-transparent bg-surface-2 px-3 py-1.5 outline-none cursor-pointer"
           aria-label="Topic"
         >
           <option value="">No topic</option>
@@ -383,7 +383,7 @@ export function PeoplePanel({
   return (
     <div className="flex-1 flex flex-col min-h-0">
       <div className="px-3 py-2">
-        <label className="flex items-center gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3">
+        <label className="flex items-center gap-3 rounded-full bg-surface-3 px-4 h-12 mx-1 focus-within:ring-2 focus-within:ring-accent/25">
           <Search size={16} className="text-zinc-400" />
           <input
             value={q}
@@ -477,9 +477,9 @@ export function ProfileView({
   const shown = isMe && user ? { ...user, name: me.name, about: me.about, photo: me.photo, location: me.location } : user;
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-900">
-      <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
-        <button onClick={list ? () => setList(null) : onBack} className="p-2 -ml-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer" aria-label="Back">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface">
+      <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-surface-1">
+        <button onClick={list ? () => setList(null) : onBack} className="state-layer p-2.5 -ml-1 rounded-full cursor-pointer" aria-label="Back">
           <ArrowLeft size={20} />
         </button>
         <h2 className="font-medium">{list ? (list.which === 'followers' ? 'Followers' : 'Following') : isMe ? 'My profile' : 'Profile'}</h2>
@@ -496,7 +496,7 @@ export function ProfileView({
         ) : (
           shown && (
             <>
-              <section className="flex flex-col items-center text-center px-6 pt-8 pb-5 border-b border-zinc-100 dark:border-zinc-800">
+              <section className="flex flex-col items-center text-center px-6 pt-8 pb-5 border-b border-black/5 dark:border-white/5">
                 <Avatar name={shown.name} photo={shown.photo} size="xl" className="scale-125 mb-4" />
                 {editing && isMe ? (
                   <EditProfile socket={socket} token={token} me={me} onDone={(m) => (m && onMeUpdated(m), setEditing(false))} />

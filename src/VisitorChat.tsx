@@ -9,7 +9,7 @@ import { useStoredState, useTheme } from './lib/prefs';
 import { Settings, UserProfile } from './types';
 
 /**
- * The public side of the site (`/`): sign up or sign in with a one-time code,
+ * The public side of the site (`/`): sign up or sign in with a passkey or a number password,
  * then the messenger itself.
  */
 export default function VisitorChat() {
@@ -51,9 +51,12 @@ export default function VisitorChat() {
 
   return (
     <AppFrame>
-      <div className="flex-1 flex flex-col bg-white dark:bg-zinc-900">
-        <header className="h-16 shrink-0 flex items-center justify-between px-4 bg-panel border-b border-black/5 dark:border-white/5">
-          <span className="font-semibold text-accent">{appName}</span>
+      <div className="flex-1 flex flex-col bg-surface">
+        <header className="h-16 shrink-0 flex items-center justify-between px-5">
+          <span className="flex items-center gap-2 font-semibold text-[17px] tracking-tight">
+            <span className="w-8 h-8 rounded-xl bg-accent text-white flex items-center justify-center text-sm font-bold">{appName.slice(0, 1).toUpperCase()}</span>
+            {appName}
+          </span>
           <ThemeToggle theme={theme} onToggle={toggleTheme} />
         </header>
         <SignUp

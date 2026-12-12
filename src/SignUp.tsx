@@ -1,7 +1,8 @@
 import { ChangeEvent, ClipboardEvent, FormEvent, KeyboardEvent, useEffect, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
 import { AnimatePresence, motion } from 'motion/react';
-import { ArrowLeft, Camera, KeyRound, Lightbulb, LockKeyhole, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
+import { ArrowLeft, Camera, Fingerprint, KeyRound, Lightbulb, Mail, MessageCircle, ShieldCheck, UserRound } from 'lucide-react';
+import { createPasskey, passkeysSupported, signInWithPasskey } from './lib/passkey';
 import { request } from './lib/socket';
 import { shrinkImage, uploadFile } from './lib/upload';
 import { Ack, UserProfile } from './types';
@@ -25,14 +26,29 @@ interface VerifyResponse extends Ack {
 }
 
 const field =
-  'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-3 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
+  'w-full rounded-2xl border-2 border-transparent bg-surface-2 px-4 py-3 text-[15.5px] outline-none focus:border-accent focus:bg-surface placeholder:text-soft transition';
 const primaryButton =
-  'w-full mt-2 rounded-2xl bg-accent hover:bg-accent-hover text-white font-medium py-3 transition active:scale-[0.99] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+  'w-full mt-2 h-12 rounded-full bg-accent hover:bg-accent-hover text-white font-medium text-[15px] transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-sm';
+const tonalButton =
+  'w-full mt-2 h-12 rounded-full bg-accent-container text-on-accent-container font-medium text-[15px] transition hover:brightness-95 dark:hover:brightness-110 active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer';
+const passkeyButton =
+  'w-full h-14 rounded-full bg-accent hover:bg-accent-hover text-white font-medium text-[16px] flex items-center justify-center gap-3 transition active:scale-[0.98] disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer shadow-md shadow-accent/25';
+
+function OrDivider({ label = 'or' }: { label?: string }) {
+  return (
+    <div className="flex items-center gap-3 my-5 text-xs font-medium uppercase tracking-wider text-soft">
+      <span className="flex-1 h-px bg-black/10 dark:bg-white/10" />
+      {label}
+      <span className="flex-1 h-px bg-black/10 dark:bg-white/10" />
+    </div>
+  );
+}
 const secondaryLink = 'text-accent font-medium hover:underline cursor-pointer disabled:opacity-50';
 
 /**
- * New accounts sign up straight away with an email, a number password and a hint,
- * then choose a profile name. Forgot password shows the hint.
+ * New accounts sign up with an email and a passkey (fingerprint, face or screen
+ * lock), or with a number password and a hint; then they choose a profile name.
+ * Forgot password shows the hint.
  */
 export function SignUp({
   socket,
@@ -61,6 +77,9 @@ export function SignUp({
   const [resetToken] = useState<string | null>(resetFromUrl);
   const [now, setNow] = useState(Date.now());
   const [hint, setHint] = useState('');
+  const canPasskey = passkeysSupported();
+  // On the create-account screen: passkey first, number password if they choose it.
+  const [usePin, setUsePin] = useState(!canPasskey);
   const [shownHint, setShownHint] = useState<{ hint: string | null; canEmailReset: boolean } | null>(null);
 
   useEffect(() => {
@@ -195,6 +214,42 @@ export function SignUp({
     }
   };
 
+  const passkeySignIn = async () => {
+    if (!socket) return;
+    setBusy(true);
+    setError(null);
+    setNotice(null);
+    try {
+      const res = await signInWithPasskey(socket);
+      if (!res.ok) return setError(res.error || 'That passkey did not work.');
+      setToken(res.token);
+      onSignedIn(res.token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
+  const passkeySignUp = async (e: FormEvent) => {
+    e.preventDefault();
+    if (!socket || !email.trim()) return;
+    setBusy(true);
+    setError(null);
+    try {
+      const res = await createPasskey(socket, { email: email.trim() });
+      if (!res.ok || !res.token) return setError(res.error || 'Could not create your account.');
+      setToken(res.token);
+      onSignedIn(res.token, res.user, res.needsName);
+      if (res.needsName) setStep('name');
+    } catch (err) {
+      setError((err as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const login = async (e: FormEvent) => {
     e.preventDefault();
     if (!socket) return;
@@ -315,7 +370,7 @@ export function SignUp({
   };
 
   return (
-    <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-8 w-full max-w-md mx-auto">
+    <div className="flex-1 overflow-y-auto flex flex-col justify-center px-6 sm:px-10 py-10 w-full max-w-[440px] mx-auto">
       <AnimatePresence mode="wait">
         <motion.div
           key={step}
@@ -326,22 +381,34 @@ export function SignUp({
         >
           {step === 'login' && (
             <>
-              <StepIcon><LockKeyhole size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Welcome to {appName}</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Sign in with your email and number password.</p>
+              <StepIcon><Fingerprint size={30} /></StepIcon>
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Welcome to {appName}</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">
+                {canPasskey ? 'Sign in with your passkey: your fingerprint, face or screen lock.' : 'Sign in with your email and number password.'}
+              </p>
+              {canPasskey && (
+                <>
+                  <button type="button" onClick={passkeySignIn} disabled={busy || !connected} className={passkeyButton}>
+                    <Fingerprint size={22} />
+                    {!connected ? 'Connecting…' : busy ? 'Waiting for your device…' : 'Continue with passkey'}
+                  </button>
+                  {error && <p className="text-sm text-rose-500 mt-3">{error}</p>}
+                  <OrDivider label="or use your password" />
+                </>
+              )}
               <form onSubmit={login} className="space-y-3">
-                <EmailField email={email} setEmail={setEmail} />
+                <EmailField email={email} setEmail={setEmail} autoFocus={!canPasskey} />
                 <label className="block">
                   <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Password</span>
                   <input className={field} type="password" inputMode="numeric" autoComplete="current-password" value={password} onChange={(e) => setPassword(e.target.value)} placeholder="Your number password" />
                 </label>
                 {notice && <p className="text-sm text-emerald-600">{notice}</p>}
-                {error && <p className="text-sm text-rose-500">{error}</p>}
-                <button type="submit" disabled={!email.trim() || !password || busy || !connected} className={primaryButton}>
+                {!canPasskey && error && <p className="text-sm text-rose-500">{error}</p>}
+                <button type="submit" disabled={!email.trim() || !password || busy || !connected} className={canPasskey ? tonalButton : primaryButton}>
                   {!connected ? 'Connecting…' : busy ? 'Signing in…' : 'Sign in'}
                 </button>
               </form>
-              <div className="flex justify-between text-sm mt-5">
+              <div className="flex justify-between text-sm mt-6">
                 <button type="button" className={secondaryLink} onClick={() => changeStep('contact')}>Create an account</button>
                 <button type="button" className={secondaryLink} onClick={() => changeStep('forgot')}>Forgot password?</button>
               </div>
@@ -351,33 +418,52 @@ export function SignUp({
 
           {step === 'contact' && (
             <>
-              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
-                <ArrowLeft size={16} /> Back to sign in
-              </button>
+              <BackLink onClick={() => changeStep('login')}>Back to sign in</BackLink>
               <StepIcon><MessageCircle size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Create your account</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your email, choose a password made of numbers, and add a hint in case you forget it.</p>
-              <form onSubmit={register} className="space-y-3">
-                <EmailField email={email} setEmail={setEmail} />
-                <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} autoFocus={false} />
-                <HintField hint={hint} setHint={setHint} />
-                {error && <p className="text-sm text-rose-500">{error}</p>}
-                <button type="submit" disabled={!email.trim() || !password || !confirmPassword || !hint.trim() || busy || !connected} className={primaryButton}>
-                  {!connected ? 'Connecting…' : busy ? 'Creating account…' : 'Create account'}
-                </button>
-              </form>
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Create your account</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">
+                {usePin
+                  ? 'Enter your email, choose a password made of numbers, and add a hint in case you forget it.'
+                  : "Enter your email, then save a passkey on this device. You'll sign in with your fingerprint, face or screen lock."}
+              </p>
+              {!usePin ? (
+                <form onSubmit={passkeySignUp} className="space-y-3">
+                  <EmailField email={email} setEmail={setEmail} />
+                  {error && <p className="text-sm text-rose-500">{error}</p>}
+                  <button type="submit" disabled={!email.trim() || busy || !connected} className={`${passkeyButton} mt-2`}>
+                    <Fingerprint size={22} />
+                    {!connected ? 'Connecting…' : busy ? 'Waiting for your device…' : 'Create with passkey'}
+                  </button>
+                  <button type="button" onClick={() => { setUsePin(true); setError(null); }} className={tonalButton}>
+                    Use a number password instead
+                  </button>
+                </form>
+              ) : (
+                <form onSubmit={register} className="space-y-3">
+                  <EmailField email={email} setEmail={setEmail} />
+                  <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} autoFocus={false} />
+                  <HintField hint={hint} setHint={setHint} />
+                  {error && <p className="text-sm text-rose-500">{error}</p>}
+                  <button type="submit" disabled={!email.trim() || !password || !confirmPassword || !hint.trim() || busy || !connected} className={primaryButton}>
+                    {!connected ? 'Connecting…' : busy ? 'Creating account…' : 'Create account'}
+                  </button>
+                  {canPasskey && (
+                    <button type="button" onClick={() => { setUsePin(false); setError(null); }} className={`${tonalButton} flex items-center justify-center gap-2`}>
+                      <Fingerprint size={18} /> Use a passkey instead
+                    </button>
+                  )}
+                </form>
+              )}
               <OwnerLink />
             </>
           )}
 
           {step === 'code' && sent && (
             <>
-              <button onClick={() => changeStep('contact')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
-                <ArrowLeft size={16} /> Change email
-              </button>
+              <BackLink onClick={() => changeStep('contact')}>Change email</BackLink>
               <StepIcon><ShieldCheck size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Enter your code</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Enter your code</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">
                 We emailed a 6-digit code to <span className="font-medium text-zinc-800 dark:text-zinc-200 break-all">{sent.destination}</span>.
                 Check your spam folder if it's not in your inbox.
               </p>
@@ -396,8 +482,8 @@ export function SignUp({
           {step === 'password' && (
             <>
               <StepIcon><KeyRound size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Set your password</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Your email is verified. Choose a password to secure your account.</p>
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Set your password</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">Your email is verified. Choose a password to secure your account.</p>
               <form onSubmit={savePassword} className="space-y-3">
                 <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
                 {error && <p className="text-sm text-rose-500">{error}</p>}
@@ -410,12 +496,10 @@ export function SignUp({
 
           {step === 'forgot' && (
             <>
-              <button onClick={() => changeStep('login')} className="flex items-center gap-1.5 text-sm text-zinc-500 hover:text-accent mb-5 cursor-pointer">
-                <ArrowLeft size={16} /> Back to sign in
-              </button>
+              <BackLink onClick={() => changeStep('login')}>Back to sign in</BackLink>
               <StepIcon><Lightbulb size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Forgot your password?</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Enter your account email to see the hint you saved when you signed up.</p>
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Forgot your password?</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">Enter your account email to see the hint you saved when you signed up.</p>
               <form onSubmit={showHint} className="space-y-3">
                 <EmailField email={email} setEmail={(value) => { setEmail(value); setShownHint(null); }} />
                 {error && <p className="text-sm text-rose-500">{error}</p>}
@@ -452,8 +536,8 @@ export function SignUp({
           {step === 'reset' && (
             <>
               <StepIcon><KeyRound size={28} /></StepIcon>
-              <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Choose a new password</h2>
-              <p className="text-zinc-500 mb-6 leading-relaxed">Reset links expire after 30 minutes and can only be used once.</p>
+              <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Choose a new password</h2>
+              <p className="text-soft mb-7 leading-relaxed text-[15px]">Reset links expire after 30 minutes and can only be used once.</p>
               {resetToken ? (
                 <form onSubmit={resetPassword} className="space-y-3">
                   <PasswordFields password={password} setPassword={setPassword} confirmPassword={confirmPassword} setConfirmPassword={setConfirmPassword} />
@@ -479,7 +563,15 @@ export function SignUp({
   );
 }
 
-function EmailField({ email, setEmail }: { email: string; setEmail: (value: string) => void }) {
+function BackLink({ onClick, children }: { onClick: () => void; children: React.ReactNode }) {
+  return (
+    <button onClick={onClick} className="state-layer -ml-3 mb-5 flex items-center gap-1.5 rounded-full pl-2.5 pr-4 py-2 text-sm font-medium text-soft hover:text-accent cursor-pointer">
+      <ArrowLeft size={18} /> {children}
+    </button>
+  );
+}
+
+function EmailField({ email, setEmail, autoFocus = true }: { email: string; setEmail: (value: string) => void; autoFocus?: boolean }) {
   return (
     <label className="block">
       <span className="text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block">Email address</span>
@@ -492,7 +584,7 @@ function EmailField({ email, setEmail }: { email: string; setEmail: (value: stri
         onChange={(e) => setEmail(e.target.value)}
         placeholder="you@example.com"
         maxLength={120}
-        autoFocus
+        autoFocus={autoFocus}
       />
     </label>
   );
@@ -567,7 +659,7 @@ function OwnerLink() {
 }
 
 function StepIcon({ children }: { children: React.ReactNode }) {
-  return <div className="w-14 h-14 rounded-2xl bg-accent/10 text-accent flex items-center justify-center mb-5">{children}</div>;
+  return <div className="w-16 h-16 rounded-[22px] bg-accent-container text-on-accent-container flex items-center justify-center mb-6">{children}</div>;
 }
 
 /** Six boxes; typing or pasting fills them and the code is checked when full. */
@@ -689,8 +781,8 @@ function NameStep({
   const label = 'text-sm font-medium text-zinc-600 dark:text-zinc-300 mb-1.5 block';
   return (
     <>
-      <h2 className="text-2xl font-semibold tracking-tight mb-1.5">Your account is ready</h2>
-      <p className="text-zinc-500 mb-5 leading-relaxed">Set up your profile. Only your name is needed.</p>
+      <h2 className="text-[32px] leading-tight font-normal tracking-tight mb-2">Your account is ready</h2>
+      <p className="text-soft mb-6 leading-relaxed text-[15px]">Set up your profile. Only your name is needed.</p>
       <form onSubmit={submit} className="space-y-3">
         <div className="flex items-center gap-4 mb-2">
           <button

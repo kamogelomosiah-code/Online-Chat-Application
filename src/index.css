@@ -1,34 +1,61 @@
-@import url('https://fonts.googleapis.com/css2?family=Poppins:wght@300;400;500;600;700&display=swap');
+@import url('https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,300..700&display=swap');
 @import "tailwindcss";
 
 /* Dark mode follows the .dark class on <html>, which the theme toggle sets. */
 @custom-variant dark (&:where(.dark, .dark *));
 
+/*
+ * Material-style tonal surfaces: every surface is tinted a little with the
+ * chosen accent colour, so changing the colour in Appearance re-tints the app.
+ */
 :root {
-  --panel: #f4f4f8;
-  --panel-soft: #f8f8fb;
-  --bubble-out: color-mix(in srgb, var(--color-accent) 15%, white);
-  --bubble-in: #ffffff;
-  --wallpaper: #ecebf4;
-  --wallpaper-dot: color-mix(in srgb, var(--color-accent) 8%, transparent);
+  --surface: color-mix(in srgb, var(--color-accent) 2%, #fcfcff);
+  --surface-1: color-mix(in srgb, var(--color-accent) 5%, #f7f7fb);
+  --surface-2: color-mix(in srgb, var(--color-accent) 8%, #f2f2f7);
+  --surface-3: color-mix(in srgb, var(--color-accent) 12%, #ececf3);
+  --on-surface-soft: #5b5b66;
+  --accent-container: color-mix(in srgb, var(--color-accent) 16%, white);
+  --on-accent-container: color-mix(in srgb, var(--color-accent) 75%, black);
+  --panel: var(--surface-1);
+  --panel-soft: var(--surface);
+  --bubble-out: var(--color-accent);
+  --bubble-in: var(--surface-2);
+  --wallpaper: var(--surface);
+  --wallpaper-dot: color-mix(in srgb, var(--color-accent) 7%, transparent);
 }
 
 .dark {
-  --panel: #1c1c22;
-  --panel-soft: #18181d;
-  --bubble-out: color-mix(in srgb, var(--color-accent) 55%, #18181b);
-  --bubble-in: #27272a;
-  --wallpaper: #0f0f13;
-  --wallpaper-dot: rgb(255 255 255 / 0.035);
+  --surface: color-mix(in srgb, var(--color-accent) 4%, #111115);
+  --surface-1: color-mix(in srgb, var(--color-accent) 7%, #17171c);
+  --surface-2: color-mix(in srgb, var(--color-accent) 10%, #1e1e24);
+  --surface-3: color-mix(in srgb, var(--color-accent) 14%, #26262d);
+  --on-surface-soft: #a4a4b0;
+  --accent-container: color-mix(in srgb, var(--color-accent) 32%, #17171c);
+  --on-accent-container: color-mix(in srgb, var(--color-accent) 30%, white);
+  --panel: var(--surface-1);
+  --panel-soft: var(--surface);
+  --bubble-out: color-mix(in srgb, var(--color-accent) 85%, #0b0b10);
+  --bubble-in: var(--surface-3);
+  --wallpaper: var(--surface);
+  --wallpaper-dot: rgb(255 255 255 / 0.03);
 }
 
 @theme {
-  --font-sans: "Poppins", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Roboto Flex", "Roboto", ui-sans-serif, system-ui, sans-serif;
   --color-accent: #4f46e5;
   --color-accent-hover: #4338ca;
   --color-panel: var(--panel);
   --color-panel-soft: var(--panel-soft);
   --color-bubble-out: var(--bubble-out);
+  --color-bubble-in: var(--bubble-in);
+  --color-surface: var(--surface);
+  --color-surface-1: var(--surface-1);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-soft: var(--on-surface-soft);
+  --color-accent-container: var(--accent-container);
+  --color-on-accent-container: var(--on-accent-container);
+  --ease-emphasized: cubic-bezier(0.2, 0, 0, 1);
 }
 
 html,
@@ -40,39 +67,72 @@ body,
 body {
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
+  background: var(--surface);
+  -webkit-tap-highlight-color: transparent;
 }
 
-/* Original chat wallpaper: a soft dot grid. */
+/* Soft dot grid behind messages. */
 .chat-wallpaper {
   background-color: var(--wallpaper);
-  background-image:
-    radial-gradient(var(--wallpaper-dot) 1.2px, transparent 1.2px),
-    radial-gradient(var(--wallpaper-dot) 1.2px, transparent 1.2px);
-  background-size: 22px 22px;
-  background-position: 0 0, 11px 11px;
+  background-image: radial-gradient(var(--wallpaper-dot) 1.2px, transparent 1.2px);
+  background-size: 20px 20px;
 }
 
-/* Little tail on the first bubble of a group. */
-.bubble.has-tail::before {
+/* A gentle pulse around the "online" dot. */
+@keyframes presence-ping {
+  0% { transform: scale(1); opacity: 0.55; }
+  80%, 100% { transform: scale(2.2); opacity: 0; }
+}
+.presence-ping::after {
   content: "";
   position: absolute;
-  top: 0;
-  width: 8px;
-  height: 13px;
+  inset: 0;
+  border-radius: 9999px;
+  background: inherit;
+  animation: presence-ping 2.4s var(--ease-emphasized) infinite;
 }
-.bubble-out.has-tail::before {
-  right: -8px;
-  background: var(--bubble-out);
-  clip-path: polygon(0 0, 100% 0, 0 100%);
+@media (prefers-reduced-motion: reduce) {
+  .presence-ping::after { animation: none; }
 }
-.bubble-in.has-tail::before {
-  left: -8px;
-  background: var(--bubble-in);
-  clip-path: polygon(0 0, 100% 0, 100% 100%);
+
+/* Three dots for "typing…" */
+@keyframes typing-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.45; }
+  30% { transform: translateY(-3px); opacity: 1; }
 }
+.typing-dots span {
+  display: inline-block;
+  width: 4px;
+  height: 4px;
+  margin-right: 2px;
+  border-radius: 9999px;
+  background: currentColor;
+  animation: typing-dot 1.2s infinite;
+}
+.typing-dots span:nth-child(2) { animation-delay: 0.15s; }
+.typing-dots span:nth-child(3) { animation-delay: 0.3s; }
+
+/* Material state layer: a soft tint on hover / press for any .state-layer element. */
+.state-layer {
+  position: relative;
+  isolation: isolate;
+}
+.state-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  background: currentColor;
+  opacity: 0;
+  transition: opacity 150ms;
+  z-index: -1;
+  pointer-events: none;
+}
+.state-layer:hover::before { opacity: 0.06; }
+.state-layer:active::before { opacity: 0.12; }
 
 /* Slim, unobtrusive scrollbars */
 * {
   scrollbar-width: thin;
-  scrollbar-color: rgb(161 161 170 / 0.4) transparent;
+  scrollbar-color: rgb(161 161 170 / 0.35) transparent;
 }

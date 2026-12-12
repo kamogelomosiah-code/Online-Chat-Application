@@ -21,13 +21,15 @@ interface ComposerProps {
    */
   onUpload?: (file: Blob, name: string) => Promise<string>;
   onTyping?: (isTyping: boolean) => void;
+  /** Tells the other person "recording audio…" while a voice note is being recorded. */
+  onRecording?: (isRecording: boolean) => void;
   placeholder?: string;
   disabled?: boolean;
   /** Changing this clears the draft, e.g. when switching conversations. */
   resetKey?: string;
 }
 
-export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a message…', disabled, resetKey }: ComposerProps) {
+export function Composer({ onSend, onUpload, onTyping, onRecording, placeholder = 'Write a message…', disabled, resetKey }: ComposerProps) {
   const [text, setText] = useState('');
   const [error, setError] = useState<string | null>(null);
   const [recording, setRecording] = useState(false);
@@ -43,6 +45,15 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
     setText('');
     setError(null);
     textRef.current?.focus();
+    // Leaving this chat: make sure the other person stops seeing "typing…".
+    return () => {
+      if (typingTimer.current) window.clearTimeout(typingTimer.current);
+      if (isTypingRef.current) {
+        isTypingRef.current = false;
+        onTyping?.(false);
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [resetKey]);
 
   // Grow the textarea with its content, up to a limit.
@@ -137,6 +148,7 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
     if (recording) {
       recorderRef.current?.stop();
       setRecording(false);
+      onRecording?.(false);
       return;
     }
     try {
@@ -154,6 +166,8 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
       recorderRef.current = recorder;
       recorder.start();
       setRecording(true);
+      stopTyping();
+      onRecording?.(true);
       setError(null);
     } catch {
       setError('Microphone access was blocked.');
@@ -161,36 +175,33 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
   };
 
   const iconBtn =
-    'p-2 rounded-full text-zinc-500 dark:text-zinc-400 hover:text-zinc-800 dark:hover:text-white transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer';
+    'state-layer p-2 rounded-full text-soft hover:text-zinc-800 dark:hover:text-white transition-colors disabled:opacity-40 disabled:pointer-events-none cursor-pointer';
   const hasText = !!text.trim();
 
   return (
-    <div className="relative shrink-0 bg-panel px-2 sm:px-4 py-2 pb-[max(0.5rem,env(safe-area-inset-bottom))]">
+    <div className="relative shrink-0 bg-surface px-2 sm:px-4 pt-2 pb-[max(0.75rem,env(safe-area-inset-bottom))]">
       {error && <p className="text-xs text-rose-500 mb-1.5 px-2">{error}</p>}
       {sending && onUpload && <p className="text-xs text-zinc-500 mb-1.5 px-2">Sending…</p>}
       {emojiOpen && (
         <>
           <div className="fixed inset-0 z-10" onClick={() => setEmojiOpen(false)} />
-          <div className="absolute bottom-full left-2 sm:left-4 mb-2 z-20 w-[min(320px,calc(100vw-1rem))] bg-white dark:bg-zinc-800 rounded-2xl shadow-xl border border-zinc-200 dark:border-zinc-700 p-2 grid grid-cols-8 gap-0.5">
+          <div className="absolute bottom-full left-2 sm:left-4 mb-2 z-20 w-[min(320px,calc(100vw-1rem))] bg-surface-2 rounded-[24px] shadow-xl ring-1 ring-black/5 dark:ring-white/5 p-2 grid grid-cols-8 gap-0.5">
             {EMOJIS.map((e) => (
-              <button key={e} type="button" onClick={() => insertEmoji(e)} className="text-2xl leading-none p-1.5 rounded-lg hover:bg-zinc-100 dark:hover:bg-zinc-700 cursor-pointer">
+              <button key={e} type="button" onClick={() => insertEmoji(e)} className="state-layer text-2xl leading-none p-1.5 rounded-xl cursor-pointer">
                 {e}
               </button>
             ))}
           </div>
         </>
       )}
-      <div className="flex items-end gap-1 sm:gap-2">
+      <div className="flex items-end gap-2">
         <input ref={fileRef} type="file" accept={onUpload ? undefined : 'image/*'} className="hidden" onChange={handleFile} />
-        <button type="button" className={iconBtn} onClick={() => setEmojiOpen(!emojiOpen)} disabled={disabled || recording} title="Emoji" aria-label="Emoji">
-          <Smile size={24} />
-        </button>
-        <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title={onUpload ? 'Send a photo, video or document' : 'Send a photo'} aria-label={onUpload ? 'Attach a file' : 'Send a photo'}>
-          <Paperclip size={22} />
-        </button>
-        <div className="flex-1 min-w-0 rounded-3xl bg-white dark:bg-zinc-800 my-0.5">
+        <div className="flex-1 min-w-0 flex items-end gap-0.5 rounded-[28px] bg-surface-3 pl-1.5 pr-1 py-1 transition-shadow focus-within:ring-2 focus-within:ring-accent/25">
+          <button type="button" className={iconBtn} onClick={() => setEmojiOpen(!emojiOpen)} disabled={disabled || recording} title="Emoji" aria-label="Emoji">
+            <Smile size={22} />
+          </button>
           {recording ? (
-            <div className="px-4 py-2.5 text-[15px] text-rose-500 font-medium flex items-center gap-2">
+            <div className="flex-1 px-2 py-2.5 text-[15px] text-rose-500 font-medium flex items-center gap-2">
               <span className="w-2.5 h-2.5 rounded-full bg-rose-500 animate-pulse" /> Recording… tap ■ to send
             </div>
           ) : (
@@ -203,16 +214,19 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
               onBlur={stopTyping}
               placeholder={placeholder}
               disabled={disabled}
-              className="block w-full resize-none bg-transparent px-4 py-2.5 text-[15px] outline-none placeholder:text-zinc-400 disabled:opacity-50"
+              className="flex-1 min-w-0 block resize-none bg-transparent px-1.5 py-2.5 text-[15.5px] leading-[1.35] outline-none placeholder:text-soft disabled:opacity-50"
             />
           )}
+          <button type="button" className={iconBtn} onClick={() => fileRef.current?.click()} disabled={disabled || recording} title={onUpload ? 'Send a photo, video or document' : 'Send a photo'} aria-label={onUpload ? 'Attach a file' : 'Send a photo'}>
+            <Paperclip size={21} />
+          </button>
         </div>
         {hasText || !('MediaRecorder' in window) ? (
           <button
             type="button"
             onClick={sendText}
             disabled={disabled || !hasText || sending}
-            className="w-11 h-11 shrink-0 rounded-full bg-accent text-white hover:bg-accent-hover disabled:opacity-50 flex items-center justify-center transition active:scale-95 cursor-pointer"
+            className="w-12 h-12 shrink-0 rounded-[18px] bg-accent text-white hover:bg-accent-hover disabled:opacity-50 flex items-center justify-center transition-all duration-200 active:scale-90 shadow-md shadow-accent/25 cursor-pointer"
             title="Send"
             aria-label="Send"
           >
@@ -223,7 +237,7 @@ export function Composer({ onSend, onUpload, onTyping, placeholder = 'Write a me
             type="button"
             onClick={toggleRecording}
             disabled={disabled}
-            className={`w-11 h-11 shrink-0 rounded-full text-white flex items-center justify-center transition active:scale-95 cursor-pointer disabled:opacity-50 ${recording ? 'bg-rose-500' : 'bg-accent hover:bg-accent-hover'}`}
+            className={`w-12 h-12 shrink-0 rounded-[18px] text-white flex items-center justify-center transition-all duration-200 active:scale-90 shadow-md cursor-pointer disabled:opacity-50 ${recording ? 'bg-rose-500 shadow-rose-500/30 rounded-full' : 'bg-accent hover:bg-accent-hover shadow-accent/25'}`}
             title={recording ? 'Stop and send voice note' : 'Record a voice note'}
             aria-label={recording ? 'Stop and send voice note' : 'Record a voice note'}
           >

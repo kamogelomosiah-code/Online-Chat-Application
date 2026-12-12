@@ -15,6 +15,8 @@ interface AvatarProps {
   className?: string;
 }
 
+const DOT = { sm: 'w-2.5 h-2.5', md: 'w-3 h-3', lg: 'w-3.5 h-3.5', xl: 'w-4 h-4' };
+
 const SIZES = {
   sm: 'w-8 h-8 text-xs',
   md: 'w-10 h-10 text-sm',
@@ -43,8 +45,11 @@ export function Avatar({ name, photo, size = 'md', online, className = '' }: Ava
       )}
       {online !== undefined && (
         <span
-          className={`absolute bottom-0 right-0 w-3 h-3 rounded-full ring-2 ring-white dark:ring-zinc-900 ${online ? 'bg-emerald-500' : 'bg-zinc-300 dark:bg-zinc-600'}`}
+          className={`absolute bottom-0 right-0 ${DOT[size]} rounded-full ring-[2.5px] ring-surface transition-colors duration-500 ${
+            online ? 'bg-emerald-500 presence-ping' : 'bg-zinc-300 dark:bg-zinc-600'
+          }`}
           title={online ? 'Online' : 'Offline'}
+          aria-label={online ? 'Online' : 'Offline'}
         />
       )}
     </div>

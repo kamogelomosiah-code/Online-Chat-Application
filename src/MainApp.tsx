@@ -1,16 +1,16 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { Socket } from 'socket.io-client';
-import { Headset, LogOut, Palette, MessageCircle, MessageSquarePlus, Newspaper, Search, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
+import { Headset, KeyRound, LogOut, Moon, MoreVertical, Palette, MessageCircle, Newspaper, PenSquare, Search, Sun, UserRound, Users, Volume2, VolumeX } from 'lucide-react';
 import { AppFrame } from './components/AppFrame';
 import { Avatar } from './components/Avatar';
-import { ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
+import { Activity, ChatHeader, ChatListItem, EmptyPane, IconButton } from './components/ChatParts';
 import { Composer, ComposerBody } from './components/Composer';
 import { MessageList } from './components/MessageList';
-import { ThemeToggle } from './components/ThemeToggle';
 import { FeedPanel, PeoplePanel, ProfileView } from './app/panels';
 import { SectionNote } from './app/parts';
 import { ArticleView, ContactsView } from './app/more';
 import { AppearanceView } from './app/appearance';
+import { SecurityView } from './app/security';
 import { request } from './lib/socket';
 import { useStoredState, useTheme } from './lib/prefs';
 import { uploadFile } from './lib/upload';
@@ -24,7 +24,8 @@ type View =
   | { kind: 'profile'; userId: string }
   | { kind: 'post'; post: Post }
   | { kind: 'contacts' }
-  | { kind: 'appearance' };
+  | { kind: 'appearance' }
+  | { kind: 'security' };
 
 interface HelloResponse extends Ack {
   me: Me;
@@ -69,8 +70,11 @@ export default function MainApp({
   const [chats, setChats] = useState<Record<string, DirectChatSummary>>({});
   const [threads, setThreads] = useState<Record<string, Message[]>>({});
   const [dmUser, setDmUser] = useState<PublicProfile | null>(null);
-  const [typing, setTyping] = useState<Record<string, boolean>>({});
+  // What each person is doing in their chat with me right now: typing or recording.
+  const [typing, setTyping] = useState<Record<string, Activity>>({});
+  const typingTimers = useRef<Record<string, number>>({});
   const [chatFilter, setChatFilter] = useState('');
+  const [menuOpen, setMenuOpen] = useState(false);
   // Profile changes seen live (follow, presence), merged into lists.
   const [updated, setUpdated] = useState<Record<string, Partial<PublicProfile>>>({});
 
@@ -156,11 +160,21 @@ export default function MainApp({
     [socket],
   );
 
+  /** Show "typing…" / "recording audio…" for someone; it fades by itself if no update arrives. */
+  const setActivity = useCallback((userId: string, activity: Activity) => {
+    window.clearTimeout(typingTimers.current[userId]);
+    setTyping((t) => (t[userId] === activity ? t : { ...t, [userId]: activity }));
+    if (activity) {
+      const ttl = activity === 'recording' ? 120_000 : 8_000;
+      typingTimers.current[userId] = window.setTimeout(() => setTyping((t) => ({ ...t, [userId]: null })), ttl);
+    }
+  }, []);
+
   // ---- Connect and listen ---------------------------------------------
 
   useEffect(() => {
     const hello = async () => {
-      const res = await request<HelloResponse>(socket, 'user:hello', { token }).catch(() => null);
+      const res = await request<HelloResponse>(socket, 'user:hello', { token, active: visible() }).catch(() => null);
       if (!res) return;
       if (!res.ok) {
         if (res.signedOut) onSessionExpired();
@@ -200,15 +214,17 @@ export default function MainApp({
       }
       setChats((c) => ({ ...c, [otherId]: chat }));
       if (fromOther) {
-        setTyping((t) => ({ ...t, [otherId]: false }));
+        setActivity(otherId, null);
         if (soundRef.current && (!open || !document.hasFocus())) playChime();
         showDesktopNotification(chat.user.name, previewText(message) || 'New message', () => openDm(otherId));
       }
     };
     const onDmRead = ({ userId, at }: { userId: string; at: number }) =>
       setChats((c) => (c[userId] ? { ...c, [userId]: { ...c[userId], otherReadAt: at } } : c));
-    const onDmTyping = ({ userId, isTyping }: { userId: string; isTyping: boolean }) => setTyping((t) => ({ ...t, [userId]: isTyping }));
+    const onDmTyping = ({ userId, isTyping, kind }: { userId: string; isTyping: boolean; kind?: 'typing' | 'recording' }) =>
+      setActivity(userId, isTyping ? (kind === 'recording' ? 'recording' : 'typing') : null);
     const onPresence = ({ userId, online, lastSeenAt }: { userId: string; online: boolean; lastSeenAt: number }) => {
+      if (!online) setActivity(userId, null);
       setUpdated((u) => ({ ...u, [userId]: { ...u[userId], online, lastSeenAt } }));
       setChats((c) => (c[userId] ? { ...c, [userId]: { ...c[userId], user: { ...c[userId].user, online, lastSeenAt } } } : c));
       setDmUser((d) => (d && d.id === userId ? { ...d, online, lastSeenAt } : d));
@@ -266,8 +282,16 @@ export default function MainApp({
     socket.on('typing', onTyping);
     socket.on('message:new', onSupportMessage);
 
+    // Online means "has the app open in front". After 15s in the background
+    // (another tab, phone locked) others see us as offline; back in front, online again.
+    let awayTimer: number | null = null;
     const onVisible = () => {
-      if (!visible()) return;
+      if (awayTimer) window.clearTimeout(awayTimer);
+      if (!visible()) {
+        awayTimer = window.setTimeout(() => socket.emit('presence:active', { active: false }), 15_000);
+        return;
+      }
+      socket.emit('presence:active', { active: true });
       const v = viewRef.current;
       if (v?.kind === 'dm') {
         socket.emit('dm:read', { userId: v.userId });
@@ -294,8 +318,9 @@ export default function MainApp({
       socket.off('typing', onTyping);
       socket.off('message:new', onSupportMessage);
       document.removeEventListener('visibilitychange', onVisible);
+      if (awayTimer) window.clearTimeout(awayTimer);
     };
-  }, [socket, token, openDm, loadFeed, loadFollowers, markSupportRead, onSessionExpired]);
+  }, [socket, token, openDm, loadFeed, loadFollowers, markSupportRead, onSessionExpired, setActivity]);
 
   useEffect(() => {
     if (tab === 'updates') loadFeed();
@@ -393,94 +418,120 @@ export default function MainApp({
   const dmProfile = activeDm ? (dmUser?.id === activeDm ? dmUser : chats[activeDm]?.user) : null;
   const dmChat = activeDm ? chats[activeDm] : null;
 
-  const tabButton = (t: Tab, label: string, Icon: typeof MessageCircle, badge?: number) => (
+  const onlineFollowers = followers
+    .map((f) => ({ ...f, online: updated[f.id]?.online ?? f.online }))
+    .sort((a, b) => Number(b.online) - Number(a.online));
+  const onlineCount = onlineFollowers.filter((f) => f.online).length;
+
+  const navItem = (t: Tab, label: string, Icon: typeof MessageCircle, badge?: number) => (
     <button
       key={t}
       role="tab"
       aria-selected={tab === t}
       onClick={() => setTab(t)}
-      className={`relative flex-1 flex items-center justify-center gap-1.5 py-3 text-sm font-medium border-b-2 transition cursor-pointer ${
-        tab === t ? 'border-accent text-accent' : 'border-transparent text-zinc-500 hover:text-zinc-800 dark:hover:text-zinc-200'
-      }`}
+      className="flex-1 flex flex-col items-center gap-1 pt-3 pb-2 cursor-pointer group"
     >
-      <Icon size={17} />
-      {label}
-      {!!badge && (
-        <span className="min-w-5 h-5 px-1.5 rounded-full bg-accent text-white text-[11px] font-semibold flex items-center justify-center">{badge}</span>
-      )}
+      <span
+        className={`relative w-16 h-8 rounded-full flex items-center justify-center transition-all duration-300 ease-emphasized ${
+          tab === t ? 'bg-accent-container text-on-accent-container' : 'text-soft group-hover:bg-surface-3'
+        }`}
+      >
+        <Icon size={22} strokeWidth={tab === t ? 2.3 : 1.9} />
+        {!!badge && (
+          <span className="absolute -top-1 right-2.5 min-w-[18px] h-[18px] px-1 rounded-full bg-rose-500 text-white text-[10px] font-semibold flex items-center justify-center ring-2 ring-surface-1">
+            {badge > 99 ? '99+' : badge}
+          </span>
+        )}
+      </span>
+      <span className={`text-[12px] tracking-wide ${tab === t ? 'font-semibold text-zinc-900 dark:text-zinc-100' : 'font-medium text-soft'}`}>{label}</span>
     </button>
   );
+
+  const tabTitle = tab === 'chats' ? 'Chats' : tab === 'updates' ? 'Updates' : 'People';
 
   return (
     <AppFrame>
       {/* ---------------- Left: tabs ---------------- */}
-      <aside
-        className={`${view ? 'hidden md:flex' : 'flex'} w-full md:w-[360px] lg:w-[400px] shrink-0 flex-col bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800`}
-      >
-        <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
-          <button onClick={() => openProfile(me.id)} title="My profile" aria-label="My profile" className="cursor-pointer">
-            <Avatar name={me.name} photo={me.photo} size="md" />
+      <aside className={`${view ? 'hidden md:flex' : 'flex'} relative w-full md:w-[380px] lg:w-[420px] shrink-0 flex-col bg-surface-1`}>
+        <header className="shrink-0 flex items-center gap-2 pl-5 pr-2 pt-4 pb-2">
+          <div className="flex-1 min-w-0">
+            <div className="text-[12px] font-semibold uppercase tracking-[0.12em] text-accent truncate">{appName}</div>
+            <h1 className="text-[28px] leading-tight font-normal tracking-tight">{tabTitle}</h1>
+          </div>
+          <button onClick={() => openProfile(me.id)} title="My profile" aria-label="My profile" className="cursor-pointer rounded-full ring-2 ring-transparent hover:ring-accent/40 transition">
+            <Avatar name={me.name} photo={me.photo} size="md" online={connected} />
           </button>
-          <span className="flex-1 font-semibold text-accent text-lg truncate">{appName}</span>
-          <div className="flex items-center gap-0.5 text-zinc-500 dark:text-zinc-400">
-            <IconButton onClick={() => setSoundOn(!soundOn)} title={soundOn ? 'Mute sounds' : 'Turn sounds on'}>
-              {soundOn ? <Volume2 size={20} /> : <VolumeX size={20} />}
+          <div className="relative text-soft">
+            <IconButton onClick={() => setMenuOpen(!menuOpen)} title="Menu">
+              <MoreVertical size={22} />
             </IconButton>
-            <IconButton onClick={() => setView({ kind: 'appearance' })} title="Appearance: colour, theme, text size">
-              <Palette size={20} />
-            </IconButton>
-            <ThemeToggle theme={theme} onToggle={toggleTheme} />
-            <IconButton onClick={onSignOut} title="Sign out on this device" danger>
-              <LogOut size={20} />
-            </IconButton>
+            {menuOpen && (
+              <>
+                <div className="fixed inset-0 z-20" onClick={() => setMenuOpen(false)} />
+                <div className="absolute right-0 top-full mt-1 z-30 w-60 py-2 rounded-2xl bg-surface-2 shadow-xl ring-1 ring-black/5 dark:ring-white/5 text-zinc-800 dark:text-zinc-100" role="menu">
+                  {[
+                    { icon: soundOn ? VolumeX : Volume2, label: soundOn ? 'Mute sounds' : 'Turn sounds on', run: () => setSoundOn(!soundOn) },
+                    { icon: theme === 'dark' ? Sun : Moon, label: theme === 'dark' ? 'Light mode' : 'Dark mode', run: toggleTheme },
+                    { icon: Palette, label: 'Appearance', run: () => setView({ kind: 'appearance' }) },
+                    { icon: KeyRound, label: 'Passkeys and sign-in', run: () => setView({ kind: 'security' }) },
+                    { icon: LogOut, label: 'Sign out', run: onSignOut, danger: true },
+                  ].map(({ icon: Icon, label, run, danger }) => (
+                    <button
+                      key={label}
+                      role="menuitem"
+                      onClick={() => {
+                        setMenuOpen(false);
+                        run();
+                      }}
+                      className={`state-layer w-full flex items-center gap-3.5 px-4 h-12 text-[15px] text-left cursor-pointer ${danger ? 'text-rose-600 dark:text-rose-400' : ''}`}
+                    >
+                      <Icon size={20} className={danger ? '' : 'text-soft'} />
+                      {label}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
           </div>
         </header>
-        <nav className="flex shrink-0 border-b border-zinc-100 dark:border-zinc-800" role="tablist">
-          {tabButton('chats', 'Chats', MessageCircle, unreadTotal)}
-          {tabButton('updates', 'Updates', Newspaper, newPosts)}
-          {tabButton('people', 'People', Users)}
-        </nav>
 
         {tab === 'chats' && (
           <div className="flex-1 flex flex-col min-h-0">
-            <div className="px-3 py-2 flex items-center gap-2">
-              <label className="flex-1 flex items-center gap-2 rounded-xl bg-zinc-100 dark:bg-zinc-800 px-3">
-                <Search size={16} className="text-zinc-400" />
+            <div className="px-4 pt-1 pb-2">
+              <label className="flex items-center gap-3 rounded-full bg-surface-3 px-4 h-12 focus-within:ring-2 focus-within:ring-accent/25 transition">
+                <Search size={20} className="text-soft shrink-0" />
                 <input
                   value={chatFilter}
                   onChange={(e) => setChatFilter(e.target.value)}
                   placeholder="Search chats"
-                  className="flex-1 bg-transparent py-2 text-sm outline-none placeholder:text-zinc-400"
+                  className="flex-1 min-w-0 bg-transparent text-[15px] outline-none placeholder:text-soft"
                   aria-label="Search chats"
                 />
               </label>
-              <button
-                onClick={() => setView({ kind: 'contacts' })}
-                className="p-2 rounded-xl text-accent hover:bg-accent/10 cursor-pointer"
-                title="New chat"
-                aria-label="New chat"
-              >
-                <MessageSquarePlus size={22} />
-              </button>
             </div>
-            <div className="flex-1 overflow-y-auto">
-              {followers.length > 0 && !chatFilter && (
-                <div className="pb-2 border-b border-zinc-100 dark:border-zinc-800">
-                  <div className="px-4 pt-1 pb-2 text-xs font-medium text-zinc-500 uppercase tracking-wide">
-                    Your followers · {followers.length}
+            <div className="flex-1 overflow-y-auto pb-24">
+              {onlineFollowers.length > 0 && !chatFilter && (
+                <div className="pt-1 pb-3">
+                  <div className="px-5 pb-2 flex items-center gap-2 text-[13px] font-medium text-soft">
+                    {onlineCount > 0 ? (
+                      <>
+                        <span className="relative w-2 h-2 rounded-full bg-emerald-500 presence-ping" />
+                        <span>Active now · {onlineCount}</span>
+                      </>
+                    ) : (
+                      <span>Your followers · {onlineFollowers.length}</span>
+                    )}
                   </div>
-                  <div className="flex gap-3 overflow-x-auto px-4 [scrollbar-width:none]">
-                    {followers.map((f) => (
+                  <div className="flex gap-2 overflow-x-auto px-3 [scrollbar-width:none]">
+                    {onlineFollowers.map((f) => (
                       <button
                         key={f.id}
                         onClick={() => openDm(f.id)}
-                        className="w-16 shrink-0 flex flex-col items-center gap-1 cursor-pointer group"
+                        className="state-layer w-[72px] shrink-0 flex flex-col items-center gap-1.5 py-1.5 rounded-2xl cursor-pointer"
                         title={`Chat with ${f.name}`}
                       >
-                        <Avatar name={f.name} photo={f.photo} size="lg" online={updated[f.id]?.online ?? f.online} />
-                        <span className="text-xs text-zinc-600 dark:text-zinc-300 truncate w-full text-center group-hover:text-accent">
-                          {f.name.split(' ')[0]}
-                        </span>
+                        <Avatar name={f.name} photo={f.photo} size="lg" online={f.online} className={f.online ? '' : 'opacity-70'} />
+                        <span className="text-xs text-zinc-700 dark:text-zinc-300 truncate w-full text-center px-1">{f.name.split(' ')[0]}</span>
                       </button>
                     ))}
                   </div>
@@ -493,7 +544,7 @@ export default function MainApp({
                   photo={c.user.photo}
                   online={c.user.online}
                   active={activeDm === c.user.id}
-                  typing={!!typing[c.user.id]}
+                  activity={typing[c.user.id]}
                   unread={c.unread}
                   mine={c.lastMessage?.from === me.id}
                   read={!!c.lastMessage && c.otherReadAt >= c.lastMessage.timestamp}
@@ -507,13 +558,21 @@ export default function MainApp({
                   name={supportLabel}
                   online={!!settings?.ownerOnline}
                   active={view?.kind === 'support'}
-                  typing={ownerTyping}
+                  activity={ownerTyping ? 'typing' : null}
                   unread={supportUnread}
                   mine={supportLast?.from === 'visitor'}
                   read={!!supportLast && supportSeenAt >= supportLast.timestamp}
                   preview={supportLast ? previewText(supportLast) : 'Questions? Message the team here.'}
                   time={supportLast ? formatRelative(supportLast.timestamp) : ''}
                   onClick={openSupport}
+                  icon={
+                    <span className="relative w-12 h-12 shrink-0 rounded-full bg-accent-container text-on-accent-container flex items-center justify-center">
+                      <Headset size={22} />
+                      <span
+                        className={`absolute bottom-0 right-0 w-3.5 h-3.5 rounded-full ring-[2.5px] ring-surface ${settings?.ownerOnline ? 'bg-emerald-500 presence-ping' : 'bg-zinc-300 dark:bg-zinc-600'}`}
+                      />
+                    </span>
+                  }
                 />
               )}
               {chatList.length === 0 && !chatFilter && (
@@ -525,6 +584,15 @@ export default function MainApp({
                 </SectionNote>
               )}
             </div>
+            <button
+              onClick={() => setView({ kind: 'contacts' })}
+              className="absolute right-4 bottom-[92px] z-10 h-14 pl-4 pr-5 rounded-2xl bg-accent-container text-on-accent-container shadow-lg shadow-black/10 flex items-center gap-2.5 font-medium text-[15px] hover:shadow-xl transition-all duration-200 active:scale-95 cursor-pointer"
+              title="New chat"
+              aria-label="New chat"
+            >
+              <PenSquare size={20} />
+              New chat
+            </button>
           </div>
         )}
 
@@ -553,10 +621,17 @@ export default function MainApp({
         )}
 
         {tab === 'people' && <PeoplePanel socket={socket} onOpenProfile={openProfile} onToggleFollow={toggleFollow} updated={updated} />}
+
+        {/* Material navigation bar */}
+        <nav className="shrink-0 flex bg-surface-2 pb-[env(safe-area-inset-bottom)]" role="tablist">
+          {navItem('chats', 'Chats', MessageCircle, unreadTotal)}
+          {navItem('updates', 'Updates', Newspaper, newPosts)}
+          {navItem('people', 'People', Users)}
+        </nav>
       </aside>
 
       {/* ---------------- Right: open chat or profile ---------------- */}
-      <section className={`${view ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col`}>
+      <section className={`${view ? 'flex' : 'hidden md:flex'} flex-1 min-w-0 flex-col bg-surface`}>
         {!view && (
           <EmptyPane title={`Welcome, ${me.name.split(' ')[0]}`}>
             Pick a chat, or tap New chat to message one of your followers. Share what's happening in Updates, and follow people and topics.
@@ -570,8 +645,9 @@ export default function MainApp({
               photo={dmProfile.photo}
               online={dmProfile.online}
               onBack={() => setView(null)}
-              highlight={!!typing[dmProfile.id]}
-              subtitle={typing[dmProfile.id] ? 'typing…' : dmProfile.online ? 'online' : formatLastSeen(dmProfile.lastSeenAt)}
+              onTitleClick={() => openProfile(dmProfile.id)}
+              activity={typing[dmProfile.id]}
+              subtitle={dmProfile.online ? 'online' : formatLastSeen(dmProfile.lastSeenAt)}
               actions={
                 <IconButton onClick={() => openProfile(dmProfile.id)} title="View profile">
                   <UserRound size={20} />
@@ -581,11 +657,11 @@ export default function MainApp({
             <MessageList
               messages={threads[dmProfile.id] || []}
               me={me.id}
-              typing={!!typing[dmProfile.id]}
+              typing={typing[dmProfile.id] === 'typing'}
               otherReadAt={dmChat?.otherReadAt || 0}
               intro={
                 <div className="flex justify-center mb-2">
-                  <span className="text-[12px] text-zinc-600 dark:text-zinc-300 bg-amber-50 dark:bg-zinc-800 px-3 py-1.5 rounded-lg shadow-sm text-center max-w-sm">
+                  <span className="text-[12.5px] text-on-accent-container bg-accent-container/70 px-4 py-2 rounded-2xl text-center max-w-sm">
                     {dmProfile.isFollowing ? `You follow ${dmProfile.name}.` : `Say hi to ${dmProfile.name}!`} Share text, photos, videos, voice notes and documents.
                   </span>
                 </div>
@@ -595,7 +671,8 @@ export default function MainApp({
               resetKey={dmProfile.id}
               onSend={(body) => sendDm(dmProfile.id, body)}
               onUpload={upload}
-              onTyping={(t) => socket.emit('dm:typing', { userId: dmProfile.id, isTyping: t })}
+              onTyping={(t) => socket.emit('dm:typing', { userId: dmProfile.id, isTyping: t, kind: 'typing' })}
+              onRecording={(r) => socket.emit('dm:typing', { userId: dmProfile.id, isTyping: r, kind: 'recording' })}
               disabled={!connected}
               placeholder="Type a message"
             />
@@ -608,11 +685,9 @@ export default function MainApp({
               name={supportLabel}
               online={!!settings?.ownerOnline}
               onBack={() => setView(null)}
-              highlight={ownerTyping}
+              activity={ownerTyping ? 'typing' : null}
               subtitle={
-                ownerTyping
-                  ? 'typing…'
-                  : settings?.ownerOnline
+                settings?.ownerOnline
                     ? 'online'
                     : settings?.ownerLastSeenAt
                       ? formatLastSeen(settings.ownerLastSeenAt)
@@ -628,7 +703,7 @@ export default function MainApp({
               intro={
                 settings?.welcomeMessage ? (
                   <div className="flex justify-start mt-2.5">
-                    <div className="bubble bubble-in has-tail relative max-w-[85%] sm:max-w-[65%] rounded-lg rounded-tl-none bg-white dark:bg-zinc-800 shadow-[0_1px_0.5px_rgba(0,0,0,0.13)] px-2.5 py-1.5 text-[14.5px] leading-[1.4]">
+                    <div className="relative max-w-[85%] sm:max-w-[68%] rounded-[20px] rounded-bl-[6px] bg-bubble-in px-3.5 py-2 text-[15px] leading-[1.45]">
                       {settings.welcomeMessage}
                     </div>
                   </div>
@@ -656,6 +731,8 @@ export default function MainApp({
         )}
 
         {view?.kind === 'appearance' && <AppearanceView onBack={() => setView(null)} />}
+
+        {view?.kind === 'security' && <SecurityView socket={socket} token={token} onBack={() => setView(null)} />}
 
         {view?.kind === 'contacts' && (
           <ContactsView

@@ -10,8 +10,8 @@ import { SectionNote } from './parts';
 
 function Bar({ title, onBack }: { title: string; onBack: () => void }) {
   return (
-    <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-panel border-b border-black/5 dark:border-white/5">
-      <button onClick={onBack} className="p-2 -ml-1 rounded-full hover:bg-black/5 dark:hover:bg-white/10 cursor-pointer" aria-label="Back">
+    <header className="h-16 shrink-0 flex items-center gap-3 px-3 sm:px-4 bg-surface-1">
+      <button onClick={onBack} className="state-layer p-2.5 -ml-1 rounded-full cursor-pointer" aria-label="Back">
         <ArrowLeft size={20} />
       </button>
       <h2 className="font-medium truncate">{title}</h2>
@@ -37,7 +37,7 @@ export function ArticleView({
 }) {
   const a = post.attachment;
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-900">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface">
       <Bar title={post.topicName ? `# ${post.topicName}` : 'Post'} onBack={onBack} />
       <div className="flex-1 overflow-y-auto">
         <article className="max-w-2xl mx-auto px-5 sm:px-8 py-6">
@@ -112,10 +112,10 @@ export function ContactsView({
     <button
       key={u.id}
       onClick={() => onMessage(u.id)}
-      className="w-full flex items-center gap-3 pl-4 pr-4 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer"
+      className="w-full flex items-center gap-3 pl-4 pr-4 text-left hover:bg-surface-2 cursor-pointer"
     >
       <Avatar name={u.name} photo={u.photo} size="lg" online={u.online} />
-      <div className="flex-1 min-w-0 py-3 border-b border-zinc-100 dark:border-zinc-800">
+      <div className="flex-1 min-w-0 py-3 border-b border-black/5 dark:border-white/5">
         <div className="truncate text-[16px]">{u.name}</div>
         <div className="text-sm text-zinc-500 truncate">{u.about || (u.online ? 'online' : 'Tap to chat')}</div>
       </div>
@@ -124,7 +124,7 @@ export function ContactsView({
   );
 
   return (
-    <div className="flex-1 flex flex-col min-h-0 bg-white dark:bg-zinc-900">
+    <div className="flex-1 flex flex-col min-h-0 bg-surface">
       <Bar title="New chat" onBack={onBack} />
       <div className="flex-1 overflow-y-auto">
         {followers === null ? (

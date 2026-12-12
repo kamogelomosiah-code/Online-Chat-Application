@@ -6,7 +6,7 @@ import { formatRelative } from '../lib/utils';
 import { fileUrl } from '../lib/upload';
 
 export const inputClass =
-  'w-full rounded-2xl border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-800 px-4 py-2.5 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
+  'w-full rounded-2xl border-2 border-transparent bg-surface-2 px-4 py-2.5 text-[15px] outline-none focus:border-accent focus:ring-2 focus:ring-accent/20 placeholder:text-zinc-400 transition';
 
 export function FollowButton({ user, onToggle, small }: { user: PublicProfile; onToggle: (u: PublicProfile) => void; small?: boolean }) {
   if (user.isMe) return null;
@@ -44,10 +44,10 @@ export function PersonRow({
       tabIndex={0}
       onClick={() => onOpen(user)}
       onKeyDown={(e) => e.key === 'Enter' && onOpen(user)}
-      className="w-full flex items-center gap-3 pl-3 pr-4 text-left hover:bg-zinc-50 dark:hover:bg-zinc-800/50 cursor-pointer"
+      className="w-full flex items-center gap-3 pl-3 pr-4 text-left hover:bg-surface-2 cursor-pointer"
     >
       <Avatar name={user.name} photo={user.photo} size="lg" online={user.online} />
-      <div className="flex-1 min-w-0 py-3 border-b border-zinc-100 dark:border-zinc-800 flex items-center gap-3">
+      <div className="flex-1 min-w-0 py-3 border-b border-black/5 dark:border-white/5 flex items-center gap-3">
         <div className="flex-1 min-w-0">
           <div className="truncate text-[16px]">{user.name}</div>
           <div className="text-sm text-zinc-500 truncate">
@@ -81,7 +81,7 @@ export function PostCard({
   const a = post.attachment;
   const long = post.text.length > 280 || post.text.split('\n').length > 5;
   return (
-    <article className="max-w-2xl mx-auto w-full bg-white dark:bg-zinc-900 border-b border-zinc-100 dark:border-zinc-800 px-4 py-3">
+    <article className="max-w-2xl mx-auto w-full bg-surface border-b border-black/5 dark:border-white/5 px-4 py-3">
       <header className="flex items-center gap-3 mb-2">
         <button onClick={onOpenAuthor} className="cursor-pointer" aria-label={`Open ${post.authorName}'s profile`}>
           <Avatar name={post.authorName} photo={post.authorPhoto} size="md" />

@@ -1,14 +1,13 @@
 import { ReactNode } from 'react';
 
 /**
- * Full-screen on phones; on big screens a centred app window on top of a
- * coloured band, like a desktop messenger.
+ * Full-screen on phones; on big screens a rounded app window floating on a
+ * soft tinted background.
  */
 export function AppFrame({ children }: { children: ReactNode }) {
   return (
-    <div className="relative h-[100dvh] bg-zinc-200 dark:bg-zinc-950 text-zinc-900 dark:text-zinc-100 overflow-hidden">
-      <div className="hidden xl:block absolute inset-x-0 top-0 h-32 bg-accent" />
-      <div className="relative h-full xl:h-[calc(100%-38px)] xl:top-[19px] w-full max-w-[1600px] mx-auto flex bg-white dark:bg-zinc-900 xl:shadow-2xl overflow-hidden">
+    <div className="relative h-[100dvh] bg-surface-2 text-zinc-900 dark:text-zinc-100 overflow-hidden">
+      <div className="relative h-full xl:h-[calc(100%-32px)] xl:top-4 w-full max-w-[1500px] mx-auto flex bg-surface xl:rounded-[28px] xl:shadow-[0_8px_40px_-12px_rgba(0,0,0,0.18)] xl:ring-1 xl:ring-black/5 dark:xl:ring-white/5 overflow-hidden">
         {children}
       </div>
     </div>

@@ -210,7 +210,7 @@ export default function OwnerApp() {
   return (
     <AppFrame>
       {/* Chat list */}
-      <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full md:w-[340px] lg:w-[400px] shrink-0 flex-col bg-white dark:bg-zinc-900 border-r border-zinc-200 dark:border-zinc-800`}>
+      <aside className={`${selected ? 'hidden md:flex' : 'flex'} w-full md:w-[340px] lg:w-[400px] shrink-0 flex-col bg-surface-1`}>
         <ChatHeader
           name={ownerName}
           online={connected}
@@ -231,7 +231,7 @@ export default function OwnerApp() {
               value={query}
               onChange={(e) => setQuery(e.target.value)}
               placeholder="Search or find a chat"
-              className="w-full rounded-lg bg-panel pl-10 pr-3 py-2 text-sm outline-none focus:ring-2 focus:ring-accent/30 placeholder:text-zinc-400"
+              className="w-full rounded-full bg-surface-3 pl-10 pr-4 py-3 text-[15px] outline-none focus:ring-2 focus:ring-accent/30 placeholder:text-soft"
             />
           </div>
         </div>
@@ -256,7 +256,7 @@ export default function OwnerApp() {
                 name={c.visitorName}
                 online={c.online}
                 active={c.id === selectedId}
-                typing={typing[c.id]}
+                activity={typing[c.id] ? 'typing' : null}
                 unread={c.unreadForOwner}
                 mine={c.lastMessage?.from === 'owner'}
                 read={!!c.lastMessage && c.visitorLastReadAt >= c.lastMessage.timestamp}
@@ -277,14 +277,14 @@ export default function OwnerApp() {
               name={selected.visitorName}
               online={selected.online}
               onBack={() => setSelectedId(null)}
-              highlight={!!typing[selected.id]}
-              subtitle={typing[selected.id] ? 'typing…' : selected.online ? 'online' : formatLastSeen(selected.lastSeenAt)}
+              activity={typing[selected.id] ? 'typing' : null}
+              subtitle={selected.online ? 'online' : formatLastSeen(selected.lastSeenAt)}
               actions={
                 <>
                   {selected.visitorEmail && (
                     <a
                       href={`mailto:${selected.visitorEmail}`}
-                      className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                      className="state-layer p-2.5 rounded-full hover:text-zinc-900 dark:hover:text-white transition-colors"
                       title={`Email ${selected.visitorEmail}`}
                       aria-label={`Email ${selected.visitorEmail}`}
                     >
@@ -294,7 +294,7 @@ export default function OwnerApp() {
                   {selected.visitorPhone && (
                     <a
                       href={`tel:${selected.visitorPhone}`}
-                      className="p-2 rounded-full hover:bg-black/5 dark:hover:bg-white/10 hover:text-zinc-900 dark:hover:text-white transition-colors"
+                      className="state-layer p-2.5 rounded-full hover:text-zinc-900 dark:hover:text-white transition-colors"
                       title={`Call ${selected.visitorPhone}`}
                       aria-label={`Call ${selected.visitorPhone}`}
                     >
