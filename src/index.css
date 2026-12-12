@@ -1,4 +1,7 @@
-@import url('https://fonts.googleapis.com/css2?family=Roboto+Flex:opsz,wght@8..144,300..700&display=swap');
+@import '@fontsource/poppins/400.css';
+@import '@fontsource/poppins/500.css';
+@import '@fontsource/poppins/600.css';
+@import '@fontsource/poppins/700.css';
 @import "tailwindcss";
 
 /* Dark mode follows the .dark class on <html>, which the theme toggle sets. */
@@ -41,7 +44,7 @@
 }
 
 @theme {
-  --font-sans: "Roboto Flex", "Roboto", ui-sans-serif, system-ui, sans-serif;
+  --font-sans: "Poppins", ui-sans-serif, system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
   --color-accent: #4f46e5;
   --color-accent-hover: #4338ca;
   --color-panel: var(--panel);
@@ -63,8 +66,13 @@ body,
 #root {
   height: 100%;
 }
+/* Phone browsers: the visible height changes as the address bar slides away; dvh follows it. */
+@supports (height: 100dvh) {
+  html, body, #root { height: 100dvh; }
+}
 
 body {
+  font-family: var(--font-sans);
   -webkit-font-smoothing: antialiased;
   -moz-osx-font-smoothing: grayscale;
   background: var(--surface);
@@ -135,4 +143,106 @@ body {
 * {
   scrollbar-width: thin;
   scrollbar-color: rgb(161 161 170 / 0.35) transparent;
+}
+
+/* ==========================================================================
+   Responsive foundation — shared by every site (Poppins, fluid root size, device queries).
+   Breakpoints (min-width): 360 · 480 · 640 · 768 · 1024 · 1280 · 1536 · 1920 · 2560.
+   Everything sized in rem scales with the root size, so layouts stay in proportion on every screen.
+   ========================================================================== */
+html {
+  -webkit-text-size-adjust: 100%;
+  text-size-adjust: 100%;
+  font-optical-sizing: auto;
+  text-rendering: optimizeLegibility;
+}
+body { overflow-wrap: break-word; font-kerning: normal; }
+img, svg, video, canvas, iframe { max-width: 100%; }
+img, video { height: auto; }
+/* Poppins sits a little tall; keep long headings tight and readable. */
+h1, h2, h3 { text-wrap: balance; }
+p, li { text-wrap: pretty; }
+
+/* ≤359px — very small phones (iPhone SE 1st gen, Galaxy Fold folded, 320px) */
+@media (max-width: 359.98px) {
+  html { font-size: 87.5%; }
+}
+/* 360–479px — standard phones in portrait */
+@media (min-width: 360px) and (max-width: 479.98px) {
+  html { font-size: 93.75%; }
+}
+/* 480–767px — large phones, small phablets */
+@media (min-width: 480px) and (max-width: 767.98px) {
+  html { font-size: 100%; }
+}
+/* 768–1023px — tablets in portrait, foldables */
+@media (min-width: 768px) and (max-width: 1023.98px) {
+  html { font-size: 100%; }
+}
+/* 1024–1279px — tablets in landscape, small laptops */
+@media (min-width: 1024px) and (max-width: 1279.98px) {
+  html { font-size: 100%; }
+}
+/* 1280–1535px — laptops and desktops */
+@media (min-width: 1280px) and (max-width: 1535.98px) {
+  html { font-size: 100%; }
+}
+/* 1536–1919px — large desktops */
+@media (min-width: 1536px) {
+  html { font-size: 106.25%; }
+}
+/* 1920–2559px — full-HD and wider monitors */
+@media (min-width: 1920px) {
+  html { font-size: 118.75%; }
+}
+/* ≥2560px — QHD / 4K monitors and TVs */
+@media (min-width: 2560px) {
+  html { font-size: 150%; }
+}
+
+/* Phones turned sideways (short and wide): tighter vertical rhythm, and clear of the notch on both sides. */
+@media (orientation: landscape) and (max-height: 500px) {
+  html { font-size: 93.75%; }
+  body {
+    padding-left: max(env(safe-area-inset-left), 0px);
+    padding-right: max(env(safe-area-inset-right), 0px);
+  }
+}
+/* Very short windows (split screen, keyboards open) */
+@media (max-height: 380px) {
+  html { scroll-padding-top: 3rem; }
+}
+
+/* Touch screens: no sticky hover, no double-tap zoom delay, and inputs big enough that iOS doesn't zoom the page. */
+@media (hover: none) and (pointer: coarse) {
+  a, button, [role="button"], summary, label, select, input { touch-action: manipulation; }
+  input:not([type="checkbox"]):not([type="radio"]):not([type="range"]), select, textarea { font-size: max(16px, 1em); }
+}
+/* Mouse and trackpad: allow comfortable text selection and finer controls. */
+@media (hover: hover) and (pointer: fine) {
+  ::selection { text-shadow: none; }
+}
+/* Crisp hairlines on high-density screens. */
+@media (min-resolution: 2dppx) {
+  hr { border-width: 0.5px; }
+}
+/* Respect people who ask for stronger contrast or less motion. */
+@media (prefers-contrast: more) {
+  :focus-visible { outline: 3px solid currentColor; outline-offset: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto !important; }
+}
+/* Printing: no animation, plain colours. */
+@media print {
+  * { animation: none !important; transition: none !important; }
+  html { font-size: 100% !important; }
+}
+
+/* Chat: keep the composer above the home bar and the keyboard on phones. */
+@media (max-width: 767.98px) {
+  body { padding-bottom: env(safe-area-inset-bottom); }
+}
+@media (min-width: 1024px) and (hover: hover) {
+  .chat-wallpaper { background-size: 24px 24px; }
 }
